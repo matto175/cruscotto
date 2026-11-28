@@ -1,0 +1,18 @@
+*.bak*
+*.log
+*.err
+*.out
+logs/
+node_modules/
+__pycache__/
+*.pyc
+.DS_Store
+*.lock
+REVISIONE*/
+# stato personale e configurazioni locali
+*.json
+!package.json
+reti.txt
+backup.txt
+sopra.txt
+nuova_finestra
