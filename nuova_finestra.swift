@@ -4,7 +4,7 @@
 // mancante, 5 clic fatto ma nessuna nuova finestra, 6 app Claude non aperta, 7 la riga è coperta da un'altra finestra.
 import Cocoa
 let target = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ""
-if target == "--version" { print("nuova_finestra 1.1"); exit(0) }
+if target == "--version" { print("nuova_finestra 1.2"); exit(0) }
 if target.isEmpty { print("uso: nuova_finestra \"titolo\""); exit(1) }
 guard let a = NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop").first else { print("app Claude non aperta"); exit(6) }
 guard AXIsProcessTrusted() else { print("manca il permesso Accessibilità"); exit(4) }
@@ -31,9 +31,12 @@ let prima = finestre().filter { $0 == target }.count
 a.activate(options: [])
 if let w = el(t, kAXWindowAttribute as String) { AXUIElementPerformAction(w, kAXRaiseAction as CFString) }
 AXUIElementPerformAction(t, "AXScrollToVisible" as CFString)
-Thread.sleep(forTimeInterval: 0.4)
-var pv: CFTypeRef?, sv: CFTypeRef?; var p = CGPoint.zero, s = CGSize.zero
-AXUIElementCopyAttributeValue(t, kAXPositionAttribute as CFString, &pv); AXValueGetValue(pv as! AXValue, .cgPoint, &p)
+var pv: CFTypeRef?, sv: CFTypeRef?; var p = CGPoint(x: -1, y: -1), s = CGSize.zero
+for _ in 0..<10 {  // aspetta che la barra laterale smetta di scorrere
+  Thread.sleep(forTimeInterval: 0.15)
+  var q = CGPoint.zero; AXUIElementCopyAttributeValue(t, kAXPositionAttribute as CFString, &pv); AXValueGetValue(pv as! AXValue, .cgPoint, &q)
+  if q == p { break }; p = q
+}
 AXUIElementCopyAttributeValue(t, kAXSizeAttribute as CFString, &sv); AXValueGetValue(sv as! AXValue, .cgSize, &s)
 let c = CGPoint(x: p.x + min(s.width / 2, 40), y: p.y + s.height / 2)
 let sistema = AXUIElementCreateSystemWide()
@@ -45,15 +48,17 @@ var ok = false
 if pidSotto == a.processIdentifier, let x = sotto {  // la riga o un suo discendente/antenato con lo stesso titolo
   var e: AXUIElement? = x
   for _ in 0..<6 { guard let y = e else { break }; if attr(y, kAXValueAttribute) == target || attr(y, kAXTitleAttribute) == target || attr(y, kAXDescriptionAttribute).hasPrefix(target) { ok = true; break }; e = el(y, kAXParentAttribute as String) }
-  if !ok { var dd: [AXUIElement] = []; trova(x, 0, &dd); ok = !dd.isEmpty }
 }
 if !ok { print("la riga della sessione è coperta da un'altra finestra"); exit(7) }
 let src = CGEventSource(stateID: .hidSystemState)
 let vecchio = CGEvent(source: nil)!.location
+let cmdGiu = CGEvent(keyboardEventSource: src, virtualKey: 55, keyDown: true)!; cmdGiu.flags = .maskCommand; cmdGiu.post(tap: .cghidEventTap)
+Thread.sleep(forTimeInterval: 0.05)
 for tipo in [CGEventType.leftMouseDown, .leftMouseUp] {
   let e = CGEvent(mouseEventSource: src, mouseType: tipo, mouseCursorPosition: c, mouseButton: .left)!
   e.flags = .maskCommand; e.post(tap: .cghidEventTap); Thread.sleep(forTimeInterval: 0.08)
 }
+let cmdSu = CGEvent(keyboardEventSource: src, virtualKey: 55, keyDown: false)!; cmdSu.flags = []; cmdSu.post(tap: .cghidEventTap)
 CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: vecchio, mouseButton: .left)!.post(tap: .cghidEventTap)
 for _ in 0..<12 { Thread.sleep(forTimeInterval: 0.3); if finestre().filter({ $0 == target }).count > prima { print("aperta in una nuova finestra"); exit(0) } }
 print("clic fatto ma nessuna nuova finestra"); exit(5)

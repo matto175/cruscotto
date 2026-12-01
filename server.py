@@ -81,7 +81,7 @@ def reti():
 
 
 # poteri dei dispositivi remoti (telefono via ZeroTier): consultazione + fatto e fissa (scelta di Matteo, 28/11/2026)
-REMOTO_AMMESSE = ("/fatto", "/fissa")
+REMOTO_AMMESSE = ("/fatto", "/fissa", "/audio/imposta", "/audio/preset")
 
 
 def locale(ip):
@@ -282,6 +282,12 @@ def pers_aggiorna(p, d):
             raise ValueError("nome vuoto")
         k = "m_" + re.sub(r"[^a-z0-9]+", "_", val.lower()).strip("_")[:40] + "_" + str(int(time.time()))[-5:]
         p["aree"].append({"k": k, "nome": val})
+    elif tipo == "togli_area":  # solo le aree create a mano; le sessioni spostate lì tornano al loro gruppo
+        k = str(d.get("k") or "")
+        if not k.startswith("m_"):
+            raise ValueError("area")
+        p["aree"] = [x for x in p["aree"] if x.get("k") != k]
+        p["sposta"] = {i: v for i, v in (p.get("sposta") or {}).items() if (v.get("area") if isinstance(v, dict) else v) != k}
     elif tipo == "sposta":
         ident, area = str(d.get("id") or "")[:300], str(d.get("area") or "")[:80]
         if not re.match(r"^[a-z0-9_]+$", area):
@@ -411,13 +417,14 @@ class H(BaseHTTPRequestHandler):
     def _get(self):
         u = urlparse(self.path)
         q = parse_qs(u.query)
-        azione = u.path in ("/disponi", "/apri", "/copie/apri", "/copie/ora") or (u.path == "/sopra" and "on" in q)
+        azione = u.path in ("/disponi", "/apri", "/copie/apri", "/copie/ora", "/audio/imposta", "/audio/preset") or (u.path == "/sopra" and "on" in q)
         if not self.ammesso(azione):
             return
         if u.path == "/disponi":
             n = q.get("n", ["0"])[0]
             try:
-                r = subprocess.run(["osascript", "-l", "JavaScript", os.path.join(QUI, "disponi.js"), n if n.isdigit() else "0"],
+                r = subprocess.run(["osascript", "-l", "JavaScript", os.path.join(QUI, "disponi.js"), n if n.isdigit() else "0",
+                                    q.get("m", ["auto"])[0] if q.get("m", ["auto"])[0] in ("auto", "principale", "colonne", "griglia") else "auto"],
                                    capture_output=True, text=True, timeout=30)
                 corpo = r.stdout.strip() or json.dumps({"errore": (r.stderr.strip()[-300:] or "app Claude non aperta?")})
             except subprocess.TimeoutExpired:
@@ -509,6 +516,15 @@ class H(BaseHTTPRequestHandler):
             except Exception:
                 nomi = []
             return self.rispondi(200, json.dumps(nomi).encode(), "application/json")
+        if u.path in ("/audio", "/audio.json", "/audio/imposta", "/audio/preset"):  # pannello audio (audio.py)
+            import audio
+            if u.path == "/audio":
+                return self.rispondi(200, audio.pagina().encode(), "text/html; charset=utf-8")
+            if u.path == "/audio.json":
+                return self.rispondi(200, audio.stato_json().encode(), "application/json")
+            n = q.get("n", [""])[0][:200]
+            ok, msg = audio.imposta(q.get("t", [""])[0], n) if u.path == "/audio/imposta" else audio.applica_preset(n)
+            return self.rispondi(200 if ok else 400, (msg or "fatto").encode())
         if u.path != "/":
             return self.rispondi(404, b"non trovato")
         ricarica_moduli()
