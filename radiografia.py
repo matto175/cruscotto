@@ -214,16 +214,18 @@ def _meta(f):
 def _una(path, da, a):
     st = os.stat(path)
     k = (path, st.st_mtime, st.st_size, da, a)
-    if k not in _CACHE:
+    r = _CACHE.get(k)  # letto una volta sola: uno svuotamento da un'altra richiesta non fa più KeyError
+    if r is None:
+        r = _analizza(path, da, a)
         if len(_CACHE) > 200:
             _CACHE.clear()
-        _CACHE[k] = _analizza(path, da, a)
-    return _CACHE[k]
+        _CACHE[k] = r
+    return r
 
 
 def radiografia(gruppi, ore=None):
     """gruppi = [{"t": titolo, "cli": [uuid, ...]}, ...]; ore = ultime N ore (None o 0 = tutta la storia)."""
-    a = time.time() + 60
+    a = (int(time.time()) // 300 + 1) * 300 + 60  # arrotondato a 5 minuti: i file invariati restano in cache
     da = a - 60 - float(ore) * 3600 if ore else 0
     R = {"tot": {"peso": 0.0, "out": 0, "cw": 0, "cr": 0, "inp": 0, "n": 0}, "comp": {}, "cause": {}, "ricariche": {},
          "turni": [], "contesto": [], "sub": [], "gruppi": []}

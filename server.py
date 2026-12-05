@@ -63,7 +63,7 @@ def log(msg):
         pass
 
 
-# --- reti ammesse: 127.0.0.0/8 sempre; in reti.txt un prefisso ("172.22.") o una rete CIDR ("172.22.0.0/16") per riga ---
+# --- reti ammesse: 127.0.0.0/8 sempre; in reti.txt un prefisso ("10.0.") o una rete CIDR ("10.0.0.0/16") per riga ---
 def reti():
     out = [ipaddress.ip_network("127.0.0.0/8"), ipaddress.ip_network("::1/128")]
     for l in righe_conf("reti.txt"):
@@ -80,8 +80,8 @@ def reti():
     return out
 
 
-# poteri dei dispositivi remoti (telefono via ZeroTier): consultazione + fatto e fissa (scelta di Matteo, 28/11/2026)
-REMOTO_AMMESSE = ("/fatto", "/fissa", "/audio/imposta", "/audio/preset")
+# poteri dei dispositivi remoti (telefono via VPN): consultazione + fatto e fissa
+REMOTO_AMMESSE = ("/fatto", "/fissa")  # dal telefono: come scritto nel manuale, solo fatto e fissa
 
 
 def locale(ip):
@@ -104,23 +104,37 @@ def ip_ammesso(ip):
 
 
 # --- copia di sicurezza della configurazione (cartella in backup.txt), in un thread: un NAS appeso non blocca la pagina ---
+BLOCCO_BACKUP = threading.Lock()  # una copia alla volta: due salvataggi ravvicinati non si mescolano
+
+
 def copia_backup():
     dest = (righe_conf("backup.txt") or [""])[0]
     if not dest:
         return
     def lavoro():
-        import shutil
-        radice = "/".join(dest.rstrip("/").split("/")[:3])
-        if dest.startswith("/Volumes/") and not os.path.ismount(radice):
-            log(f"backup saltato: {radice} non montato")
-            return
-        try:
-            os.makedirs(dest, exist_ok=True)
-            for f in (ORDINE, FATTI, FISSATE, PERS, ATTESE):
-                if os.path.exists(f):
-                    shutil.copy2(f, dest)
-        except Exception as e:
-            log(f"backup non riuscito: {e}")
+      with BLOCCO_BACKUP:
+          radice = "/".join(dest.rstrip("/").split("/")[:3])
+          if dest.startswith("/Volumes/") and not os.path.ismount(radice):
+              log(f"backup saltato: {radice} non montato")
+              return
+          try:
+              os.makedirs(dest, exist_ok=True)
+              for f in (ORDINE, FATTI, FISSATE, PERS, ATTESE, PROPOSTE):
+                  if not os.path.exists(f):
+                      continue
+                  # copia semplice (lettura e scrittura) invece di shutil.copy2: sotto launchd la copia di sistema
+                  # di macOS verso il NAS falliva con "Bad file descriptor"; si scrive in un file temporaneo e si rinomina
+                  try:
+                      with open(f, "rb") as s:
+                          dati = s.read()
+                      tmp = os.path.join(dest, "." + os.path.basename(f) + f".{os.getpid()}.tmp")
+                      with open(tmp, "wb") as d:
+                          d.write(dati)
+                      os.replace(tmp, os.path.join(dest, os.path.basename(f)))
+                  except Exception as e:
+                      log(f"backup non riuscito per {os.path.basename(f)}: {e}")
+          except Exception as e:
+              log(f"backup non riuscito: {e}")
     threading.Thread(target=lavoro, daemon=True).start()
 
 
@@ -242,12 +256,12 @@ def pers_aggiorna(p, d):
         if val not in ("code", "cartelle", "scelta"):
             raise ValueError("criterio")
         p["criterio"] = val
-    elif tipo == "scelte":  # sessioni scelte da Matteo per la vista "scelta mia"
+    elif tipo == "scelte":  # sessioni scelte dall'utente per la vista "scelta mia"
         v = d.get("valore")
         if not isinstance(v, list) or len(v) > 2000 or not all(isinstance(x, str) and ID_OK.match(x) for x in v):
             raise ValueError("scelte")
         p["scelte"] = list(dict.fromkeys(v))
-    elif tipo == "visto":  # Matteo ha aperto la tessera o la sessione: il risultato fino a quel turno è visto
+    elif tipo == "visto":  # l'utente ha aperto la tessera o la sessione: il risultato fino a quel turno è visto
         sid = str(d.get("id") or "")
         if not ID_OK.match(sid):
             raise ValueError("id")
@@ -268,7 +282,7 @@ def pers_aggiorna(p, d):
         if d.get("on"):
             ev.append(sid)
         p["evidenziate"] = ev
-    elif tipo == "segnala":  # segnalazione di una sessione di Claude (azzurro), distinta dall'evidenziazione di Matteo
+    elif tipo == "segnala":  # segnalazione di una sessione di Claude (azzurro), distinta dall'evidenziazione dell'utente
         sid = str(d.get("id") or "")
         if not ID_OK.match(sid):
             raise ValueError("id")
@@ -304,15 +318,31 @@ def pers_aggiorna(p, d):
 
 
 # --- copia snella giornaliera sul NAS: pochi KB, fatta dal servizio stesso (niente launchd separato, nessuna cancellazione) ---
-COPIE = "/Volumes/D_I/cruscotto-daily/backup"
+def cartella_copie():
+    """Cartella delle copie snelle giornaliere e settimanali, da copie.txt (prima riga non commentata). Vuota = spente."""
+    return (righe_conf("copie.txt") or [""])[0].rstrip("/")
+
+
+def sigla():
+    """Utente e Mac nel nome delle copie: più persone o più Mac sulla stessa cartella non si sovrascrivono."""
+    u = re.sub(r"[^\w-]", "", os.environ.get("USER", "") or "utente")
+    m = re.sub(r"[^\w-]", "", os.uname().nodename.split(".")[0]) or "mac"
+    return f"{u}-{m}"
+
+
+COPIE = ""  # letta a ogni ciclo da cartella_copie()
 
 
 def copia_snella(forza=False):
+    global COPIE
+    COPIE = cartella_copie()
+    if not COPIE:
+        return None
     radice = "/".join(COPIE.split("/")[:3])
-    if not os.path.ismount(radice):
+    if COPIE.startswith("/Volumes/") and not os.path.ismount(radice):
         return None
     oggi = time.strftime("%Y%m%d")
-    dest = os.path.join(COPIE, "giornaliere", f"cruscotto_{oggi}.json")
+    dest = os.path.join(COPIE, "giornaliere", f"cruscotto_{oggi}_{sigla()}.json")
     if os.path.exists(dest) and not forza:
         return dest
     righe = cruscotto.carica(24 * 366 * 5, leggi(FISSATE, [], list), leggi(PERS, {}, dict))  # tutte le schede, anche vecchie
@@ -323,7 +353,7 @@ def copia_snella(forza=False):
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     scrivi(dest, dati)
     if time.strftime("%u") == "1":  # il lunedì anche la copia settimanale
-        sett = os.path.join(COPIE, "settimanali", f"cruscotto_{time.strftime('%G')}-S{time.strftime('%V')}.json")
+        sett = os.path.join(COPIE, "settimanali", f"cruscotto_{time.strftime('%G')}-S{time.strftime('%V')}_{sigla()}.json")
         os.makedirs(os.path.dirname(sett), exist_ok=True)
         scrivi(sett, dati)
     return dest
@@ -339,7 +369,11 @@ def ciclo_copie():
 
 
 def elenco_copie():
+    global COPIE
+    COPIE = cartella_copie()
     out = []
+    if not COPIE:
+        return out
     for tipo in ("giornaliere", "settimanali"):
         d = os.path.join(COPIE, tipo)
         try:
@@ -375,6 +409,9 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", tipo)
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        # la pagina non si può incorporare in un'altra (clickjacking dei pulsanti)
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
         self.send_header("Content-Length", str(len(corpo)))
         self.end_headers()
         self.wfile.write(corpo)
@@ -383,7 +420,8 @@ class H(BaseHTTPRequestHandler):
         if not ip_ammesso(self.client_address[0]):
             self.rispondi(403, b"rete non ammessa")
             return False
-        host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
+        h = (self.headers.get("Host") or "").strip().lower()
+        host = h[1:h.index("]")] if h.startswith("[") and "]" in h else h.rsplit(":", 1)[0]
         try:
             host_ok = host == "localhost" or ip_ammesso(host)
         except Exception:
@@ -417,7 +455,7 @@ class H(BaseHTTPRequestHandler):
     def _get(self):
         u = urlparse(self.path)
         q = parse_qs(u.query)
-        azione = u.path in ("/disponi", "/apri", "/copie/apri", "/copie/ora", "/audio/imposta", "/audio/preset") or (u.path == "/sopra" and "on" in q)
+        azione = u.path in ("/disponi", "/apri", "/copie/apri", "/copie/ora", "/saggi/ferma", "/audio/imposta", "/audio/preset") or (u.path == "/sopra" and "on" in q)
         if not self.ammesso(azione):
             return
         if u.path == "/disponi":
@@ -443,8 +481,9 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/sopra":  # ?on=1|0 imposta, senza parametro legge; la finestra propria lo applica entro 1 s
             on = q.get("on", [None])[0]
             if on in ("0", "1"):
-                with open(SOPRA, "w") as f:
+                with open(SOPRA + ".tmp", "w") as f:  # scritto e poi rinominato: l'app non legge mai un file a metà
                     f.write(on)
+                os.replace(SOPRA + ".tmp", SOPRA)
             try:
                 v = open(SOPRA).read().strip()
             except OSError:
@@ -465,6 +504,8 @@ class H(BaseHTTPRequestHandler):
             p = os.path.join(COPIE, tipo, nome) if tipo in ("giornaliere", "settimanali") and re.match(r"^[\w.-]+\.json$", nome) else COPIE
             subprocess.run(["open", "-R", p] if p != COPIE else ["open", COPIE], timeout=10)
             return self.rispondi(204)
+        if u.path == "/chi" and locale(self.client_address[0]):  # l'installatore controlla di parlare con questa installazione
+            return self.rispondi(200, QUI.encode())
         if u.path == "/versione":  # cambia quando cambiano i file del cruscotto: la pagina si ricarica da sola
             v = "-".join(str(int(os.path.getmtime(os.path.join(QUI, f)))) for f in ("cruscotto.py", "server.py", "cache_ia.py"))
             dati = 0.0  # ultima modifica di schede, gruppi e preferenze
@@ -478,12 +519,18 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/radiografia.json":  # analisi dei consumi a richiesta (sola lettura dei transcript)
             try:
                 gr = json.loads(q.get("g", ["[]"])[0])
-                assert isinstance(gr, list) and len(gr) <= 60
+                if not isinstance(gr, list) or len(gr) > 60:
+                    raise ValueError("gruppi")
                 gr = [{"t": str(x.get("t", ""))[:120], "cli": [str(c) for c in x.get("cli", [])][:10]} for x in gr if isinstance(x, dict)]
                 ore = float(q.get("ore", ["0"])[0] or 0)
+                if not math.isfinite(ore) or ore < 0:
+                    raise ValueError("ore")
             except Exception:
                 return self.rispondi(400, b"richiesta non valida")
-            return self.rispondi(200, json.dumps(radiografia.radiografia(gr, min(ore, 24 * 400) or None)).encode(), "application/json")
+            rx = radiografia.radiografia(gr, min(ore, 24 * 400) or None)
+            if not locale(self.client_address[0]):  # da altri dispositivi solo i totali: niente estratti delle conversazioni
+                rx = {k: v for k, v in rx.items() if k not in ("turni", "sub")}
+            return self.rispondi(200, json.dumps(rx).encode(), "application/json")
         if u.path == "/elenco.json":  # tutte le sessioni, per l'albero di scelta
             el = [{"id": r["id"], "t": r.get("titolo", ""), "g": r.get("gruppo") or "", "u": r.get("ult", 0)}
                   for r in cruscotto.carica(min(max(int(q.get("ore", ["72"])[0]) if q.get("ore", ["72"])[0].isdigit() else 72, 1), 720),
@@ -497,7 +544,7 @@ class H(BaseHTTPRequestHandler):
             righe = cruscotto.carica(min(max(float(q.get("ore", ["48"])[0]) if q.get("ore", ["48"])[0].replace(".", "", 1).isdigit() else 48, 1), 24 * 366),
                                      leggi(FISSATE, [], list), leggi(PERS, {}, dict))
             fatti = {k: v for k, v in leggi(FATTI, {}, dict).items() if isinstance(v, (int, float))}
-            for r in righe:  # stesso "fatto" della pagina: la Daily vede ciò che vede Matteo
+            for r in righe:  # stesso "fatto" della pagina: la Daily vede ciò che vede l'utente
                 r["fatto"] = r["id"] in fatti and r["ult"] <= fatti[r["id"]]
                 r["attesa_app"] = r["attesa"]
                 if r["fatto"]:
@@ -506,6 +553,22 @@ class H(BaseHTTPRequestHandler):
             snap = {"generato_ms": int(time.time() * 1000), "sessioni": [{k: r.get(k) for k in campi} for r in righe],
                     "attese_aperte": [v for v in leggi(ATTESE, [], list) if v.get("stato") == "aperta"]}
             return self.rispondi(200, json.dumps(snap, ensure_ascii=False).encode(), "application/json")
+        if u.path == "/saggi/ferma":  # ferma un lancio dei saggi: solo da questo Mac, solo con l'intestazione del cruscotto
+            if not locale(self.client_address[0]) or self.headers.get("X-Cruscotto") != "1":
+                return self.rispondi(403, b"ferma: solo dal cruscotto su questo Mac")
+            import saggi
+            pid = q.get("pid", [""])[0]
+            esito = saggi.ferma(pid) if pid.isdigit() else None
+            return self.rispondi(200 if esito else 404, (esito or "nessun saggio al lavoro con questo numero").encode())
+        if u.path == "/saggi":  # pannello Saggi: cosa fanno Codex e Antigravity (solo da questo Mac: mostra nomi di cartelle)
+            if not locale(self.client_address[0]):
+                return self.rispondi(403, b"saggi: solo da questo Mac")
+            try:
+                import saggi
+                corpo = json.dumps(saggi.stato(), ensure_ascii=False)
+            except Exception as e:
+                corpo = json.dumps({"errore": str(e)[:200]})
+            return self.rispondi(200, corpo.encode(), "application/json")
         if u.path == "/finestre":  # titoli delle finestre Claude aperte (indipendente dalla lingua del menu)
             try:
                 r = subprocess.run(["osascript", "-l", "JavaScript", "-e",
@@ -517,7 +580,10 @@ class H(BaseHTTPRequestHandler):
                 nomi = []
             return self.rispondi(200, json.dumps(nomi).encode(), "application/json")
         if u.path in ("/audio", "/audio.json", "/audio/imposta", "/audio/preset"):  # pannello audio (audio.py)
-            import audio
+            try:
+                import audio
+            except ImportError:
+                return self.rispondi(404, b"pannello audio non installato su questo Mac")
             if u.path == "/audio":
                 return self.rispondi(200, audio.pagina().encode(), "text/html; charset=utf-8")
             if u.path == "/audio.json":
@@ -634,6 +700,10 @@ class H(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     threading.Thread(target=ciclo_copie, daemon=True).start()
     consumi_cr.avvia()  # consumi di token di oggi, letti dai transcript ogni 2 minuti
+    H.timeout = 30  # una connessione che non manda nulla non tiene occupato un thread per sempre
+    if not righe_conf("reti.txt"):  # nessun'altra rete ammessa: si ascolta solo su questo Mac
+        srv = ThreadingHTTPServer(("127.0.0.1", PORTA), H)
+        srv.serve_forever()
     srv = ThreadingHTTPServer(("0.0.0.0", PORTA), H)
     # tiene anche 127.0.0.1:PORTA: un "python -m http.server" di un'altra sessione sulla stessa porta
     # prenderebbe le richieste locali e mostrerebbe l'elenco della sua cartella (evento del 28/11/2026)

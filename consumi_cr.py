@@ -66,17 +66,20 @@ def aggiorna():
                         pos += len(riga)
                         if b'"type":"assistant"' not in riga:
                             continue
-                        iu = riga.find(b'"usage":{')
-                        mt = _TS.search(riga)
-                        if iu < 0 or not mt:
+                        # lettura strutturata del record: spaziatura e ordine dei campi non contano più
+                        try:
+                            d = json.loads(riga)
+                        except ValueError:
                             continue
-                        g = _istante(mt.group(1).decode())
+                        m = d.get("message") if isinstance(d, dict) else None
+                        us = m.get("usage") if isinstance(m, dict) else None
+                        if d.get("type") != "assistant" or not isinstance(us, dict) or not d.get("timestamp"):
+                            continue
+                        g = _istante(str(d["timestamp"]))
                         if g is None or g < inizio:
                             continue
-                        blocco = riga[iu:iu + 1500]
-                        n = {c: int(x.group(1)) if (x := _NUM[c].search(blocco)) else 0 for c in _NUM}
-                        mi = _ID.search(riga)
-                        k = mi.group(1) if mi else (f, pos)
+                        n = {c: int(us.get(c) or 0) for c in _NUM}
+                        k = m.get("id") or (f, pos)
                         prima = _MSG.get(k)
                         _MSG[k] = (prima[0] if prima else g, prima[1] if prima else sid,
                                    n["output_tokens"], n["cache_creation_input_tokens"], n["cache_read_input_tokens"], n["input_tokens"])

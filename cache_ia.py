@@ -12,7 +12,12 @@ _MEMO = {}   # percorso -> (mtime, risultato)
 _DOVE = {}   # cliSessionId -> percorso
 
 
+_UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
 def _trova(cli):
+    if not isinstance(cli, str) or not _UUID.match(cli):  # niente percorsi o caratteri jolly da metadati anomali
+        return None
     p = _DOVE.get(cli)
     if isinstance(p, str) and os.path.exists(p):
         return p

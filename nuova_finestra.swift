@@ -4,14 +4,17 @@
 // mancante, 5 clic fatto ma nessuna nuova finestra, 6 app Claude non aperta, 7 la riga è coperta da un'altra finestra.
 import Cocoa
 let target = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ""
-if target == "--version" { print("nuova_finestra 1.2"); exit(0) }
+if target == "--version" { print("nuova_finestra 1.4"); exit(0) }
 if target.isEmpty { print("uso: nuova_finestra \"titolo\""); exit(1) }
 guard let a = NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop").first else { print("app Claude non aperta"); exit(6) }
 guard AXIsProcessTrusted() else { print("manca il permesso Accessibilità"); exit(4) }
 let app = AXUIElementCreateApplication(a.processIdentifier)
 AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)  // espone la barra laterale (Electron)
 func attr(_ e: AXUIElement, _ k: String) -> String { var v: CFTypeRef?; if AXUIElementCopyAttributeValue(e, k as CFString, &v) == .success { return v as? String ?? "" }; return "" }
-func el(_ e: AXUIElement, _ k: String) -> AXUIElement? { var v: CFTypeRef?; if AXUIElementCopyAttributeValue(e, k as CFString, &v) == .success, let x = v { return (x as! AXUIElement) }; return nil }
+func el(_ e: AXUIElement, _ k: String) -> AXUIElement? { var v: CFTypeRef?; if AXUIElementCopyAttributeValue(e, k as CFString, &v) == .success, let x = v, CFGetTypeID(x) == AXUIElementGetTypeID() { return (x as! AXUIElement) }; return nil }
+// posizione e dimensione lette senza cast forzati: se l'app cambia sotto i piedi si esce con un messaggio, non con un crash
+func punto(_ e: AXUIElement) -> CGPoint? { var v: CFTypeRef?; var p = CGPoint.zero; guard AXUIElementCopyAttributeValue(e, kAXPositionAttribute as CFString, &v) == .success, let x = v, CFGetTypeID(x) == AXValueGetTypeID(), AXValueGetValue(x as! AXValue, .cgPoint, &p) else { return nil }; return p }
+func misura(_ e: AXUIElement) -> CGSize? { var v: CFTypeRef?; var s = CGSize.zero; guard AXUIElementCopyAttributeValue(e, kAXSizeAttribute as CFString, &v) == .success, let x = v, CFGetTypeID(x) == AXValueGetTypeID(), AXValueGetValue(x as! AXValue, .cgSize, &s) else { return nil }; return s }
 func kids(_ e: AXUIElement) -> [AXUIElement] { var v: CFTypeRef?; if AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &v) == .success { return v as? [AXUIElement] ?? [] }; return [] }
 func trova(_ e: AXUIElement, _ d: Int, _ out: inout [AXUIElement]) {
   if d > 40 { return }
@@ -29,15 +32,22 @@ if tt.count > perFinestra.count { print("più sessioni con lo stesso titolo"); e
 let t = tt[0]
 let prima = finestre().filter { $0 == target }.count
 a.activate(options: [])
-if let w = el(t, kAXWindowAttribute as String) { AXUIElementPerformAction(w, kAXRaiseAction as CFString) }
+// il primo clic su un'app non in primo piano la attiva soltanto: si clicca solo quando Claude è davanti
+for _ in 0..<20 { if NSWorkspace.shared.frontmostApplication?.processIdentifier == a.processIdentifier { break }; Thread.sleep(forTimeInterval: 0.1) }
+Thread.sleep(forTimeInterval: 0.2)
+if let w = el(t, kAXWindowAttribute as String) {  // la finestra della riga deve essere quella attiva, o il primo clic la attiva soltanto
+  AXUIElementPerformAction(w, kAXRaiseAction as CFString)
+  AXUIElementSetAttributeValue(w, kAXMainAttribute as CFString, kCFBooleanTrue)
+  AXUIElementSetAttributeValue(w, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+}
 AXUIElementPerformAction(t, "AXScrollToVisible" as CFString)
-var pv: CFTypeRef?, sv: CFTypeRef?; var p = CGPoint(x: -1, y: -1), s = CGSize.zero
+var p = CGPoint(x: -1, y: -1)
 for _ in 0..<10 {  // aspetta che la barra laterale smetta di scorrere
   Thread.sleep(forTimeInterval: 0.15)
-  var q = CGPoint.zero; AXUIElementCopyAttributeValue(t, kAXPositionAttribute as CFString, &pv); AXValueGetValue(pv as! AXValue, .cgPoint, &q)
+  guard let q = punto(t) else { print("riga della sessione non più leggibile"); exit(2) }
   if q == p { break }; p = q
 }
-AXUIElementCopyAttributeValue(t, kAXSizeAttribute as CFString, &sv); AXValueGetValue(sv as! AXValue, .cgSize, &s)
+guard let s = misura(t) else { print("riga della sessione non più leggibile"); exit(2) }
 let c = CGPoint(x: p.x + min(s.width / 2, 40), y: p.y + s.height / 2)
 let sistema = AXUIElementCreateSystemWide()
 var sotto: AXUIElement?
@@ -51,14 +61,26 @@ if pidSotto == a.processIdentifier, let x = sotto {  // la riga o un suo discend
 }
 if !ok { print("la riga della sessione è coperta da un'altra finestra"); exit(7) }
 let src = CGEventSource(stateID: .hidSystemState)
-let vecchio = CGEvent(source: nil)!.location
-let cmdGiu = CGEvent(keyboardEventSource: src, virtualKey: 55, keyDown: true)!; cmdGiu.flags = .maskCommand; cmdGiu.post(tap: .cghidEventTap)
-Thread.sleep(forTimeInterval: 0.05)
-for tipo in [CGEventType.leftMouseDown, .leftMouseUp] {
-  let e = CGEvent(mouseEventSource: src, mouseType: tipo, mouseCursorPosition: c, mouseButton: .left)!
-  e.flags = .maskCommand; e.post(tap: .cghidEventTap); Thread.sleep(forTimeInterval: 0.08)
+// tutti gli eventi si creano prima di premere Command: se uno non si crea, si esce senza aver premuto nulla
+guard let vecchio = CGEvent(source: nil)?.location,
+      let cmdGiu = CGEvent(keyboardEventSource: src, virtualKey: 55, keyDown: true),
+      let cmdSu = CGEvent(keyboardEventSource: src, virtualKey: 55, keyDown: false),
+      let giu = CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: c, mouseButton: .left),
+      let su = CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: c, mouseButton: .left),
+      let torna = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: .zero, mouseButton: .left)
+else { print("eventi di sistema non disponibili"); exit(5) }
+cmdGiu.flags = .maskCommand; cmdSu.flags = []
+func cmdClic() {
+  cmdGiu.post(tap: .cghidEventTap)
+  Thread.sleep(forTimeInterval: 0.05)
+  for e in [giu, su] { e.flags = .maskCommand; e.post(tap: .cghidEventTap); Thread.sleep(forTimeInterval: 0.08) }
+  cmdSu.post(tap: .cghidEventTap)
 }
-let cmdSu = CGEvent(keyboardEventSource: src, virtualKey: 55, keyDown: false)!; cmdSu.flags = []; cmdSu.post(tap: .cghidEventTap)
-CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: vecchio, mouseButton: .left)!.post(tap: .cghidEventTap)
-for _ in 0..<12 { Thread.sleep(forTimeInterval: 0.3); if finestre().filter({ $0 == target }).count > prima { print("aperta in una nuova finestra"); exit(0) } }
+func aperta(_ giri: Int) -> Bool { for _ in 0..<giri { Thread.sleep(forTimeInterval: 0.3); if finestre().filter({ $0 == target }).count > prima { return true } }; return false }
+cmdClic()
+// se il primo clic ha solo attivato la finestra (succede con Electron), un secondo Cmd-clic apre la sessione
+var esito = aperta(5)
+if !esito { cmdClic(); esito = aperta(10) }
+torna.location = vecchio; torna.post(tap: .cghidEventTap)
+if esito { print("aperta in una nuova finestra"); exit(0) }
 print("clic fatto ma nessuna nuova finestra"); exit(5)

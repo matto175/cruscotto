@@ -80,12 +80,16 @@ function run(argv) {
   const sc = $.NSScreen.mainScreen, pieno = sc.frame, vis = sc.visibleFrame;
   let W = vis.size.width, H = vis.size.height;
   let x0 = vis.origin.x;
-  const y0 = pieno.size.height - vis.origin.y - H;
+  // le coordinate delle finestre partono dall'angolo in alto a sinistra dello schermo PRINCIPALE (quello con la barra dei menu)
+  const alto = $.NSScreen.screens.objectAtIndex(0).frame.size.height;
+  const y0 = alto - vis.origin.y - H;
   // striscia del cruscotto
   let riserva = 0;
   try {
     const cw = se.processes.byName('Cruscotto Daily').windows()[0];
     const p = cw.position(), s = cw.size();
+    const qui = p[0] + s[0] > x0 && p[0] < x0 + W && p[1] + s[1] > y0 && p[1] < y0 + H;  // cruscotto su questo schermo?
+    if (!qui) throw 0;
     if (p[0] + s[0] / 2 > x0 + W / 2 && p[0] > x0 + W / 2) { riserva = x0 + W - p[0]; W = p[0] - x0; }
     else if (p[0] + s[0] < x0 + W / 2) { riserva = p[0] + s[0] - x0; x0 = p[0] + s[0]; W -= riserva; }
   } catch (e) {}
