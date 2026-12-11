@@ -1,0 +1,6 @@
+# Cartelle di lavoro -> area del cruscotto (una per riga: inizio del percorso, spazio, area).
+# Aree: cantiere, progetto, amministrazione, ai, casa
+/Volumes/Cantieri cantiere
+/Volumes/Progetti progetto
+/Volumes/Amministrazione amministrazione
+/Volumes/D_I ai

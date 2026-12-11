@@ -455,7 +455,7 @@ class H(BaseHTTPRequestHandler):
     def _get(self):
         u = urlparse(self.path)
         q = parse_qs(u.query)
-        azione = u.path in ("/disponi", "/apri", "/copie/apri", "/copie/ora", "/saggi/ferma", "/audio/imposta", "/audio/preset") or (u.path == "/sopra" and "on" in q)
+        azione = u.path in ("/disponi", "/apri", "/copie/apri", "/copie/ora", "/saggi/ferma", "/audio/imposta", "/audio/preset", "/anello/autorizza", "/anello/revoca") or (u.path == "/sopra" and "on" in q)
         if not self.ammesso(azione):
             return
         if u.path == "/disponi":
@@ -553,6 +553,16 @@ class H(BaseHTTPRequestHandler):
             snap = {"generato_ms": int(time.time() * 1000), "sessioni": [{k: r.get(k) for k in campi} for r in righe],
                     "attese_aperte": [v for v in leggi(ATTESE, [], list) if v.get("stato") == "aperta"]}
             return self.rispondi(200, json.dumps(snap, ensure_ascii=False).encode(), "application/json")
+        if u.path == "/deck.json":  # Stream Deck (schema Codex Micro): stati e ordine "prioritarie", solo da questo Mac
+            if not locale(self.client_address[0]):
+                return self.rispondi(403, b"deck: solo da questo Mac")
+            import deck
+            pers = leggi(PERS, {}, dict)
+            righe = cruscotto.carica(48, leggi(FISSATE, [], list), pers)
+            fatti = {k: v for k, v in leggi(FATTI, {}, dict).items() if isinstance(v, (int, float))}
+            return self.rispondi(200, json.dumps({"generato_ms": int(time.time() * 1000),
+                                                  "sessioni": deck.stato(righe, pers, fatti, cruscotto.tipo_attesa)},
+                                                 ensure_ascii=False).encode(), "application/json")
         if u.path == "/saggi/ferma":  # ferma un lancio dei saggi: solo da questo Mac, solo con l'intestazione del cruscotto
             if not locale(self.client_address[0]) or self.headers.get("X-Cruscotto") != "1":
                 return self.rispondi(403, b"ferma: solo dal cruscotto su questo Mac")
@@ -579,6 +589,24 @@ class H(BaseHTTPRequestHandler):
             except Exception:
                 nomi = []
             return self.rispondi(200, json.dumps(nomi).encode(), "application/json")
+        if u.path in ("/anello", "/anello.json", "/anello/autorizza", "/anello/revoca", "/anello/progetti"):  # pannello Anello (anello.py)
+            try:
+                import anello
+            except ImportError:
+                return self.rispondi(404, b"pannello Anello non installato su questo Mac")
+            if not locale(self.client_address[0]):  # vista amministrativa: progetti, permessi e registro solo da questo Mac
+                return self.rispondi(403, b"Anello: solo da questo Mac")
+            if u.path == "/anello":
+                return self.rispondi(200, anello.pagina().encode(), "text/html; charset=utf-8")
+            if u.path == "/anello.json":
+                return self.rispondi(200, anello.stato_json().encode(), "application/json")
+            v = lambda k: q.get(k, [""])[0][:300]
+            if u.path == "/anello/progetti":
+                ok, t = anello.progetti_json(v("s"))
+                return self.rispondi(200 if ok else 400, t.encode(), "application/json" if ok else "text/plain; charset=utf-8")
+            ok, msg = (anello.autorizza(v("l"), v("s"), v("p"), v("g"), q.get("x", [""])[0][:6000]) if u.path == "/anello/autorizza"
+                       else anello.revoca(v("id")))
+            return self.rispondi(200 if ok else 400, (msg or "fatto").encode())
         if u.path in ("/audio", "/audio.json", "/audio/imposta", "/audio/preset"):  # pannello audio (audio.py)
             try:
                 import audio
@@ -638,6 +666,16 @@ class H(BaseHTTPRequestHandler):
                 pass
 
     def _post(self):
+        if self.path == "/deck/risposta":  # registro delle risposte preparate dal deck: solo da questo Mac, con intestazione
+            if not locale(self.client_address[0]) or self.headers.get("X-Cruscotto") != "1":
+                return self.rispondi(403, b"deck: solo da questo Mac")
+            import deck
+            n = int(self.headers.get("Content-Length", 0) or 0)
+            if not 0 <= n <= MAX_CORPO:
+                return self.rispondi(413, b"corpo non valido")
+            with BLOCCO:
+                voce = deck.registra_risposta(os.path.join(QUI, "deck_risposte.json"), json.loads(self.rfile.read(n) or b"{}"))
+            return self.rispondi(200, json.dumps(voce, ensure_ascii=False).encode(), "application/json")
         if self.path not in ("/ordine", "/fatto", "/fissa", "/personalizza", "/attese", "/proposte"):
             return self.rispondi(404, b"non trovato")
         if not self.ammesso(azione=True):

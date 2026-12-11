@@ -1,0 +1,2 @@
+# Cartella delle copie snelle giornaliere e settimanali delle sessioni (una riga). Vuota = nessuna copia.
+/Volumes/D_I/cruscotto-daily/backup
