@@ -10,7 +10,7 @@ Telefono e altre reti di reti.txt: consultazione più /fatto e /fissa; le altre 
 Sicurezza: reti ammesse (127.x e reti.txt), Host ammesso (contro il DNS rebinding), intestazione X-Cruscotto
 sulle azioni (una pagina web di un altro sito non può aggiungerla senza un permesso CORS, che qui non si dà).
 """
-import glob, ipaddress, json, math, os, re, subprocess, sys, threading, time, traceback, uuid
+import glob, ipaddress, json, math, os, re, socket, subprocess, sys, threading, time, traceback, uuid
 
 
 def termine_ok(v, ora):
@@ -81,6 +81,16 @@ def reti():
 
 
 # poteri dei dispositivi remoti (telefono via VPN): consultazione + fatto e fissa
+APRI = threading.Lock()
+
+
+class _Tutte:  # "fissate" che contiene ogni id: carica() restituisce anche vecchie e archiviate
+    def __contains__(self, x):
+        return True
+
+
+TUTTE = _Tutte()
+ORE_PAGINA = [48.0]  # periodo dell'ultima pagina servita a questo Mac: /deck.json usa lo stesso
 REMOTO_AMMESSE = ("/fatto", "/fissa")  # dal telefono: come scritto nel manuale, solo fatto e fissa
 
 
@@ -228,7 +238,10 @@ def attese_aggiorna(lista, d):
 
 
 def pers_aggiorna(p, d):
-    tipo, val = d.get("tipo"), str(d.get("valore") or "").strip()[:500]
+    tipo, val = d.get("tipo"), str(d.get("valore") or "").strip()
+    if tipo in ("nome", "nota") and len(val) > 500:  # mai troncare in silenzio: la pagina tiene il testo in modifica
+        raise ValueError("testo oltre 500 caratteri")
+    val = val[:500]
     for k in ("nomi", "note", "sposta"):
         p.setdefault(k, {})
     p.setdefault("aree", [])
@@ -252,6 +265,10 @@ def pers_aggiorna(p, d):
             p["note"][ch] = val
         else:
             p["note"].pop(ch, None)
+    elif tipo == "ordine":  # ordine scelto nella pagina: lo segue anche lo Stream Deck
+        if val not in ("u-", "u+", "az", "man", "a"):
+            raise ValueError("ordine")
+        p["ordine_vista"] = val
     elif tipo == "criterio":  # come raggruppare: gruppi di Code o cartelle
         if val not in ("code", "cartelle", "scelta"):
             raise ValueError("criterio")
@@ -474,8 +491,42 @@ class H(BaseHTTPRequestHandler):
                 return self.rispondi(400, b"id non valido")
             try:
                 modo = "nuova" if q.get("m", [""])[0] == "nuova" else "qui"
-                r = subprocess.run([os.path.join(QUI, "apri_sessione.sh"), sid, tit, modo], capture_output=True, text=True, timeout=30)
-                return self.rispondi(200, r.stdout.strip().encode())
+                # titolo portato da più sessioni: la finestra non si può attribuire, si apre per ID (titolo vuoto allo script)
+                # tempo totale limitato (8 s elenco + 10 s turno + 30 s script): chi chiede aspetta 50 s e non scade prima dell'esito
+                omo = [None]
+
+                def _omonime():
+                    omo[0] = any(r.get("titolo") == tit and r.get("id") != sid for r in cruscotto.carica(24 * 366 * 5, TUTTE, {}))  # TUTTE: anche le archiviate
+                if tit:
+                    th = threading.Thread(target=_omonime, daemon=True)
+                    th.start()
+                    th.join(8)
+                if tit and omo[0] is not False:  # omonimia, oppure elenco non letto in tempo: nel dubbio si apre per ID
+                    if modo == "nuova":
+                        return self.rispondi(409, "nuova finestra non aperta: più sessioni hanno questo titolo, usa apri".encode())
+                    tit = ""
+                if not APRI.acquire(timeout=10):  # un'apertura alla volta; l'attesa è breve, così chi chiede non scade prima dell'esito
+                    return self.rispondi(503, "apertura non riuscita: un'altra apertura è in corso, riprova".encode())
+                try:
+                    try:
+                        r = subprocess.run([os.path.join(QUI, "apri_sessione.sh"), sid, tit, modo], capture_output=True, text=True, timeout=30)
+                    except subprocess.TimeoutExpired:
+                        segno = os.path.join(QUI, "sopra.ripristina")
+                        if os.path.exists(segno):  # lo script era nel tentativo con "sempre sopra" abbassato: lo si rimette
+                            try:
+                                with open(os.path.join(QUI, "sopra.txt"), "w") as f:
+                                    f.write("1")
+                                os.remove(segno)
+                            except OSError:
+                                pass
+                        return self.rispondi(504, b"tempo scaduto")
+                finally:
+                    APRI.release()
+                esito = r.stdout.strip()
+                if r.returncode != 0 or not esito or esito.startswith(("nuova finestra non", "apertura non riuscita")):
+                    log("apri_sessione.sh rc=%s %s" % (r.returncode, r.stderr.strip()[-300:]))
+                    return self.rispondi(502, (esito if esito.startswith("nuova finestra non") else "apertura non riuscita" + (": " + esito if esito else "")).encode())
+                return self.rispondi(200, esito.encode())
             except subprocess.TimeoutExpired:
                 return self.rispondi(504, b"tempo scaduto")
         if u.path == "/sopra":  # ?on=1|0 imposta, senza parametro legge; la finestra propria lo applica entro 1 s
@@ -502,8 +553,10 @@ class H(BaseHTTPRequestHandler):
             nome = q.get("f", [""])[0]
             tipo = q.get("tipo", ["giornaliere"])[0]
             p = os.path.join(COPIE, tipo, nome) if tipo in ("giornaliere", "settimanali") and re.match(r"^[\w.-]+\.json$", nome) else COPIE
-            subprocess.run(["open", "-R", p] if p != COPIE else ["open", COPIE], timeout=10)
-            return self.rispondi(204)
+            if not os.path.exists(p):
+                return self.rispondi(404, "copia non trovata: forse è stata spostata".encode())
+            rc = subprocess.run(["open", "-R", p] if p != COPIE else ["open", COPIE], timeout=10).returncode
+            return self.rispondi(204) if rc == 0 else self.rispondi(502, b"il Finder non ha aperto la cartella")
         if u.path == "/chi" and locale(self.client_address[0]):  # l'installatore controlla di parlare con questa installazione
             return self.rispondi(200, QUI.encode())
         if u.path == "/versione":  # cambia quando cambiano i file del cruscotto: la pagina si ricarica da sola
@@ -545,7 +598,7 @@ class H(BaseHTTPRequestHandler):
                                      leggi(FISSATE, [], list), leggi(PERS, {}, dict))
             fatti = {k: v for k, v in leggi(FATTI, {}, dict).items() if isinstance(v, (int, float))}
             for r in righe:  # stesso "fatto" della pagina: la Daily vede ciò che vede l'utente
-                r["fatto"] = r["id"] in fatti and r["ult"] <= fatti[r["id"]]
+                r["fatto"] = r["id"] in fatti and int(r["ult"]) <= fatti[r["id"]]  # stesso confronto di pagina e deck
                 r["attesa_app"] = r["attesa"]
                 if r["fatto"]:
                     r["attesa"] = False
@@ -556,9 +609,18 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/deck.json":  # Stream Deck (schema Codex Micro): stati e ordine "prioritarie", solo da questo Mac
             if not locale(self.client_address[0]):
                 return self.rispondi(403, b"deck: solo da questo Mac")
-            import deck
+            try:
+                import deck
+            except ImportError:
+                return self.rispondi(404, b"modulo Stream Deck non installato su questo Mac")
             pers = leggi(PERS, {}, dict)
-            righe = cruscotto.carica(48, leggi(FISSATE, [], list), pers)
+            # stesso insieme della pagina: stesso periodo dell'ultima pagina servita a questo Mac, stessa "scelta mia"
+            fx = [x for x in leggi(FISSATE, [], list) if isinstance(x, str)]
+            scelta = pers.get("criterio") == "scelta"
+            sc = [x for x in (pers.get("scelte") or []) if isinstance(x, str)]
+            righe = cruscotto.carica(max(ORE_PAGINA[0], 12), fx + (sc if scelta else []), pers)
+            if scelta:
+                righe = [r for r in righe if r["id"] in set(sc)]
             fatti = {k: v for k, v in leggi(FATTI, {}, dict).items() if isinstance(v, (int, float))}
             return self.rispondi(200, json.dumps({"generato_ms": int(time.time() * 1000),
                                                   "sessioni": deck.stato(righe, pers, fatti, cruscotto.tipo_attesa)},
@@ -570,6 +632,24 @@ class H(BaseHTTPRequestHandler):
             pid = q.get("pid", [""])[0]
             esito = saggi.ferma(pid) if pid.isdigit() else None
             return self.rispondi(200 if esito else 404, (esito or "nessun saggio al lavoro con questo numero").encode())
+        if u.path == "/modelli.json" and cruscotto.MODELLI:  # pannello Modelli della pagina Saggi
+            if not locale(self.client_address[0]):
+                return self.rispondi(403, b"modelli: solo da questo Mac")
+            import modelli
+            return self.rispondi(200, json.dumps(modelli.stato(), ensure_ascii=False).encode(), "application/json")
+        if u.path == "/manuale.html":  # manualetto delle skill (file rigenerato da manuale/genera.py), solo da questo Mac
+            if not locale(self.client_address[0]):
+                return self.rispondi(403, b"manuale: solo da questo Mac")
+            try:
+                with open(MANUALE, encoding="utf-8") as f:
+                    t = f.read()
+            except OSError:
+                return self.rispondi(404, "manualetto non ancora generato: python3 manuale/genera.py --uscita manuale/manuale.html".encode(), "text/plain; charset=utf-8")
+            return self.rispondi(200, t.replace('<h1>', '<p><a href="/" style="color:inherit">&larr; cruscotto</a></p><h1>', 1).encode(), "text/html; charset=utf-8")
+        if u.path == "/saggi.html":  # pagina Saggi (dal menu del cruscotto), solo da questo Mac
+            if not locale(self.client_address[0]):
+                return self.rispondi(403, b"saggi: solo da questo Mac")
+            return self.rispondi(200, cruscotto.pagina_saggi().encode(), "text/html; charset=utf-8")
         if u.path == "/saggi":  # pannello Saggi: cosa fanno Codex e Antigravity (solo da questo Mac: mostra nomi di cartelle)
             if not locale(self.client_address[0]):
                 return self.rispondi(403, b"saggi: solo da questo Mac")
@@ -604,7 +684,9 @@ class H(BaseHTTPRequestHandler):
             if u.path == "/anello/progetti":
                 ok, t = anello.progetti_json(v("s"))
                 return self.rispondi(200 if ok else 400, t.encode(), "application/json" if ok else "text/plain; charset=utf-8")
-            ok, msg = (anello.autorizza(v("l"), v("s"), v("p"), v("g"), q.get("x", [""])[0][:6000]) if u.path == "/anello/autorizza"
+            if u.path == "/anello/autorizza" and len(q.get("x", [""])[0]) > 6000:  # mai troncare: la selezione autorizzata deve essere quella dell'anteprima
+                return self.rispondi(400, "selezione troppo lunga: autorizza in più volte".encode())
+            ok, msg = (anello.autorizza(v("l"), v("s"), v("p"), v("g"), q.get("x", [""])[0]) if u.path == "/anello/autorizza"
                        else anello.revoca(v("id")))
             return self.rispondi(200 if ok else 400, (msg or "fatto").encode())
         if u.path in ("/audio", "/audio.json", "/audio/imposta", "/audio/preset"):  # pannello audio (audio.py)
@@ -629,6 +711,8 @@ class H(BaseHTTPRequestHandler):
             ore = min(max(ore, 1), 24 * 366)
         except ValueError:
             ore = 48.0
+        if locale(self.client_address[0]) and self.headers.get("X-Sfondo") != "1":  # i controlli periodici delle schede in sottofondo non contano
+            ORE_PAGINA[0] = ore  # il deck segue il periodo dell'ultima pagina vista su questo Mac
         fx = leggi(FISSATE, [], list)
         pers = leggi(PERS, {}, dict)
         if "visti_da" not in pers:
@@ -667,15 +751,51 @@ class H(BaseHTTPRequestHandler):
 
     def _post(self):
         if self.path == "/deck/risposta":  # registro delle risposte preparate dal deck: solo da questo Mac, con intestazione
-            if not locale(self.client_address[0]) or self.headers.get("X-Cruscotto") != "1":
+            if not locale(self.client_address[0]):
                 return self.rispondi(403, b"deck: solo da questo Mac")
-            import deck
-            n = int(self.headers.get("Content-Length", 0) or 0)
+            if not self.ammesso(azione=True):  # stessi controlli degli altri POST (Host, Origin, intestazione)
+                return
+            try:
+                import deck
+            except ImportError:
+                return self.rispondi(404, b"modulo Stream Deck non installato su questo Mac")
+            try:
+                n = int(self.headers.get("Content-Length", 0) or 0)
+            except ValueError:
+                n = -1
             if not 0 <= n <= MAX_CORPO:
                 return self.rispondi(413, b"corpo non valido")
+            try:  # corpo letto e controllato prima del blocco: una trasmissione lenta non ferma "fissa" e "fatto"
+                dati = json.loads(self.rfile.read(n) or b"{}")
+                if not isinstance(dati, dict) or not ID_OK.match(str(dati.get("id", ""))):
+                    raise ValueError("id")
+            except (ValueError, TypeError):
+                return self.rispondi(400, b"dati non validi")
             with BLOCCO:
-                voce = deck.registra_risposta(os.path.join(QUI, "deck_risposte.json"), json.loads(self.rfile.read(n) or b"{}"))
+                voce = deck.registra_risposta(os.path.join(QUI, "deck_risposte.json"), dati)
             return self.rispondi(200, json.dumps(voce, ensure_ascii=False).encode(), "application/json")
+        if cruscotto.MODELLI and self.path in ("/modelli/imposta", "/modelli/ignora", "/modelli/controlla"):  # solo da questo Mac, con intestazione
+            if not self.ammesso(azione=True):  # fuori da REMOTO_AMMESSE: le altre reti sono respinte qui
+                return
+            import modelli
+            try:
+                n = int(self.headers.get("Content-Length", 0) or 0)
+                if not 0 <= n <= 2000:
+                    return self.rispondi(413, b"corpo non valido")
+                dati = json.loads(self.rfile.read(n) or b"{}")
+                if not isinstance(dati, dict):
+                    raise ValueError("oggetto atteso")
+                if self.path == "/modelli/controlla":
+                    modelli.controlla()
+                elif self.path == "/modelli/ignora":
+                    modelli.ignora(str(dati.get("fornitore")), str(dati.get("modello")))
+                else:
+                    modelli.imposta(str(dati.get("ruolo")), str(dati.get("modello")), str(dati.get("impegno")), dati.get("rev"))
+            except modelli.Superata:
+                return self.rispondi(409, "scelta superata: il file è cambiato, ricontrolla e riprova".encode())
+            except (ValueError, TypeError) as e:
+                return self.rispondi(400, f"dati non validi: {e}".encode())
+            return self.rispondi(204)
         if self.path not in ("/ordine", "/fatto", "/fissa", "/personalizza", "/attese", "/proposte"):
             return self.rispondi(404, b"non trovato")
         if not self.ammesso(azione=True):
@@ -735,19 +855,46 @@ class H(BaseHTTPRequestHandler):
         pass
 
 
+MANUALE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "manuale", "manuale.html")
+
+
+class ServerV6(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+
+def ascolta_locale(classe, ip):
+    """Tiene un indirizzo locale: un altro programma in ascolto su "tutti gli indirizzi" della stessa porta
+    prenderebbe le richieste al posto del cruscotto (28/11/2026 su 127.0.0.1, 15/12/2026 su ::1, cioè "localhost")."""
+    try:
+        s = classe((ip, PORTA), H)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    except OSError as e:
+        log(f"{ip}:{PORTA} occupata da un altro programma: {e}")
+
+
 if __name__ == "__main__":
     threading.Thread(target=ciclo_copie, daemon=True).start()
+    try:
+        if cruscotto.MODELLI:
+            import modelli
+            threading.Thread(target=modelli.ciclo, args=(log,), daemon=True).start()  # avviso dei modelli nuovi, una volta al giorno
+    except Exception:
+        log("modelli: " + traceback.format_exc())
     consumi_cr.avvia()  # consumi di token di oggi, letti dai transcript ogni 2 minuti
     H.timeout = 30  # una connessione che non manda nulla non tiene occupato un thread per sempre
+    ascolta_locale(ServerV6, "::1")
     if not righe_conf("reti.txt"):  # nessun'altra rete ammessa: si ascolta solo su questo Mac
         srv = ThreadingHTTPServer(("127.0.0.1", PORTA), H)
         srv.serve_forever()
-    srv = ThreadingHTTPServer(("0.0.0.0", PORTA), H)
-    # tiene anche 127.0.0.1:PORTA: un "python -m http.server" di un'altra sessione sulla stessa porta
-    # prenderebbe le richieste locali e mostrerebbe l'elenco della sua cartella (evento del 28/11/2026)
-    try:
-        loc = ThreadingHTTPServer(("127.0.0.1", PORTA), H)
-        threading.Thread(target=loc.serve_forever, daemon=True).start()
-    except OSError as e:
-        log(f"127.0.0.1:{PORTA} occupata da un altro programma: {e}")
+    ascolta_locale(ThreadingHTTPServer, "127.0.0.1")
+    avvisato = False
+    while True:  # porta presa da un altro programma: il cruscotto resta vivo su questo Mac e riprova per il telefono
+        try:
+            srv = ThreadingHTTPServer(("0.0.0.0", PORTA), H)
+            break
+        except OSError as e:
+            if not avvisato:
+                log(f"0.0.0.0:{PORTA} occupata da un altro programma, riprovo ogni 10 s: {e}")
+                avvisato = True
+            time.sleep(10)
     srv.serve_forever()

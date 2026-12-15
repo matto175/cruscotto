@@ -330,7 +330,7 @@ def tessera(r, massimo, pers=None):
     pin = '<span class="pin">&#128204;</span>' if r.get("fissa") else ""
     ta = tipo_attesa(r)
     vis = (pers or {}).get("visti") or {}
-    nv = r["ult"] > max(_num(vis.get(r["id"], 0)), _num((pers or {}).get("visti_da", 0)))  # risultato nuovo non ancora aperto
+    nv = int(r["ult"]) > max(_num(vis.get(r["id"], 0)), _num((pers or {}).get("visti_da", 0)))  # risultato nuovo non ancora aperto
     q = f'<span class="q" data-ms="{int(r["ult"])}" title="aspetta te da quando si è fermata">&#9203;</span>' if r["attesa"] else ""  # tempo di attesa, calcolato nella pagina
     # stato doppio: chiede un via libera E ha un'attesa aperta nel registro -> vince il verde, due pallini
     reg = any(v.get("sessione") == r["id"] for v in (pers or {}).get("_attese", []) if isinstance(v, dict))
@@ -384,7 +384,7 @@ def tessera(r, massimo, pers=None):
         ctx_col = calore_ctx(r["ctx"] / sg_t)
         ctx_h = (f'<span class="ctxp" title="contesto: {r["ctx"] // 1000} k token su {sg_t // 1000} k di soglia di compattazione'
                  f'{" (soglia stimata)" if sg_st else ""}{" | compattazione vicina" if ctx_pc >= 85 else ""}">{ctx_pc}%</span>')
-    return f'''<details class="t{' attesa' if r['attesa'] else ''}{' fatto' if r.get('fatto') else ''}{' ev' if ev else ''}{' sc' if sg else ''}{' ' + ta if ta else ''}{' doppio' if ta == 'appr' and reg else ''}{' nv' if nv else ''}{' cpa' if ctx_pc >= 85 else ''}" draggable="true" data-k="{i}" data-u="{int(r['ult'])}" data-n="{r['turni']}" data-a="{1 if r['attesa'] else 0}" data-ag="{ag_n}" data-tt="{E(r['titolo'].lower(), quote=True)}"{cx} style="--c:{ctx_col}">
+    return f'''<details class="t{' lav' if r.get('lav') else ''}{' attesa' if r['attesa'] else ''}{' fatto' if r.get('fatto') else ''}{' ev' if ev else ''}{' sc' if sg else ''}{' ' + ta if ta else ''}{' doppio' if ta == 'appr' and reg else ''}{' nv' if nv else ''}{' cpa' if ctx_pc >= 85 else ''}" draggable="true" data-k="{i}" data-u="{int(r['ult'])}" data-n="{r['turni']}" data-a="{1 if r['attesa'] else 0}" data-ag="{ag_n}" data-tt="{E(r['titolo'].lower(), quote=True)}"{cx} style="--c:{ctx_col}">
 <summary><div class="top"><svg viewBox="0 0 24 24">{ICONE.get(r['area'], ICONE['mia'])}</svg><span class="cache" title="cache dei prompt (stima)"></span>{ctx_h}{pin}{q}</div>
 <h4>{E(testa)}<span class="rest"> {E(resto)}</span>{arch}</h4><p class="sub">{E(resto)}</p>{serve}{nota_h}
 <span class="dt"><span class="aperta" title="finestra aperta"><svg class="pc" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/></svg></span>{gg} {dt.strftime("%d/%m/%Y")} &middot; {dt.strftime("%H:%M")}{riga3}{tok_h}</span><span class="m"><span class="aperta" title="finestra aperta"><svg class="pc" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/></svg></span>{r['turni']} turni &middot; {quando}{riga3}{tok_h}</span></summary>
@@ -453,7 +453,7 @@ RX_HTML = """<aside id="rx" aria-label="radiografia dei consumi"><div class="rxh
 <label title="somma anche le sessioni avviate da questa (figlie, nipoti)"><input type="checkbox" id="rxf"> con figlie e nipoti</label></div><div id="rxc"></div></aside>"""
 RX_JS = r"""
 (function(){
-const rx=document.getElementById("rx");if(!rx)return;let cur=null;
+const rx=document.getElementById("rx");if(!rx)return;let cur=null,nGiro=0;
 const COL={"scrittura delle risposte":"#c9824a","rilettura del contesto":"#6b8fb3","materiale nuovo":"#8aa86b","ricarica della cache":"#b35f5f"};
 const SPIEGA={"scrittura delle risposte":"il testo e il codice che Claude scrive (costa 5 volte l'input)","rilettura del contesto":"a ogni risposta Claude rilegge tutta la conversazione dalla cache: più è lunga, più costa","materiale nuovo":"quello che entra nel contesto: tuoi messaggi, file letti, risultati di comandi e strumenti, skill","ricarica della cache":"tutto il contesto riscritto da capo: avvio, pausa oltre un'ora, compattazione"};
 function mt(x){return x>=1e6?(x/1e6).toFixed(1).replace(".",",")+" M":(x/1e3).toFixed(0)+" k";}
@@ -463,10 +463,12 @@ function carica(){
  if(!cur)return;const fam=document.getElementById("rxf").checked;const g=fam?cur.f:cur.s;
  let o=document.getElementById("rxp").value;if(o==="P")o=String(ORE_P);
  document.getElementById("rxt").textContent=cur.t;const c=document.getElementById("rxc");c.innerHTML='<p class="rxn">analisi in corso...</p>';
- fetch("/radiografia.json?ore="+o+"&g="+encodeURIComponent(JSON.stringify(g))).then(r=>r.json()).then(R=>disegna(R,fam,g.length)).catch(e=>{c.innerHTML='<p class="rxn">errore: '+esc(e)+'</p>';});
+ const giro=++nGiro;  // se nel frattempo si apre un'altra sessione, la risposta vecchia non si disegna
+ fetch("/radiografia.json?ore="+o+"&g="+encodeURIComponent(JSON.stringify(g))).then(r=>r.json()).then(R=>{if(giro===nGiro)disegna(R,fam,g.length);}).catch(e=>{if(giro===nGiro)c.innerHTML='<p class="rxn">errore: '+esc(e)+'</p>';});
 }
 function disegna(R,fam,ng){
  const c=document.getElementById("rxc"),T=R.tot.peso||1;let h="";
+ R.sub=R.sub||[];R.turni=R.turni||[];
  h+='<h3>'+mt(R.tot.peso)+' token equivalenti</h3><p class="rxn">'+R.tot.n+' risposte del modello &middot; '+R.nturni+' tuoi messaggi &middot; output '+mt(R.tot.out)+' &middot; scritti in cache '+mt(R.tot.cw)+' &middot; letti dalla cache '+mt(R.tot.cr)+'</p>';
  h+='<h3>Di cosa è fatto il consumo</h3><div class="comp">';
  for(const k in COL){const v=R.comp[k]||0;if(v>0)h+='<i style="width:'+(100*v/T)+'%;background:'+COL[k]+'" title="'+k+' '+mt(v)+'"></i>';}
@@ -598,6 +600,12 @@ AUDIO_LINK = ('<a href="/audio" style="color:inherit">&#9835; audio</a> '
 # pannello Anello: c'è solo dove è installato anello.py
 if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "anello.py")):
     AUDIO_LINK += '<a href="/anello" style="color:inherit">&#9711; anello</a> '
+# pagina Saggi (14/12/2026): fuori dalla pagina principale, si apre dal menu
+if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "saggi.py")):
+    AUDIO_LINK += '<a href="/saggi.html" style="color:inherit">&#9878; saggi<b id="mnuovi"></b></a> '
+# manualetto delle skill (15/12/2026, in prova): per toglierlo basta spostare la cartella manuale/
+if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "manuale", "manuale.html")):
+    AUDIO_LINK += '<a href="/manuale.html" style="color:inherit">&#9776; manuale</a> '
 
 
 AG_JS = r"""
@@ -621,6 +629,15 @@ const f=document.getElementById("agf");if(f){let on=false;try{on=sessionStorage.
  const ap=()=>{document.body.classList.toggle("soloag",on);f.classList.toggle("on",on);};ap();
  f.onclick=()=>{on=!on;try{sessionStorage.setItem("soloag",on?"1":"0");}catch(_){}ap();};}
 })();
+"""
+
+
+# pannello Modelli: c'è solo dove è installato modelli.py (non fa parte del pacchetto pubblico)
+MODELLI = os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "modelli.py"))
+
+AVVISO_JS = r"""
+(function(){const s=document.getElementById("mnuovi");if(s)fetch("/modelli.json").then(r=>r.ok?r.json():null).then(d=>{
+ if(d&&d.nuovi.length){s.textContent=" \u25cf "+(d.nuovi.length>1?d.nuovi.length+" modelli nuovi":"modello nuovo");s.title=d.nuovi.map(n=>n.modello).join(", ");}}).catch(()=>{});})();
 """
 
 
@@ -653,6 +670,46 @@ carica();setInterval(carica,30000);})();
 """
 
 
+MODELLI_JS = r"""
+(function(){/* pannello Modelli (15/12/2026): scelte in modelli.json, valgono dal lancio successivo */
+const b=document.createElement("section");b.id="modelli";document.body.appendChild(b);
+const esc=x=>String(x??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const td='style="padding:4px 10px;border-bottom:1px solid rgba(128,128,128,.35);text-align:left"';
+const gg=t=>t?esc(t.slice(8,10)+"/"+t.slice(5,7)+"/"+t.slice(0,4)+" "+t.slice(11,16)):"mai";
+const inv=(p,d)=>fetch(p,{method:"POST",headers:{"X-Cruscotto":"1","Content-Type":"application/json"},body:JSON.stringify(d)}).then(async r=>{if(!r.ok)alert(await r.text());carica();}).catch(()=>alert("il cruscotto non risponde"));
+const sel=(c,v,l)=>'<select class="'+c+'">'+l.map(x=>'<option'+(x===v?' selected':'')+'>'+esc(x)+'</option>').join("")+'</select>';
+function carica(){fetch("/modelli.json").then(r=>{if(!r.ok)throw 0;return r.json();}).then(d=>{
+ let h='<h2 style="font-size:14px;margin:24px 0 6px">Modelli</h2>';
+ if(d.errore)h+='<p><b>modelli.json non valido:</b> '+esc(d.errore)+'. Le scelte sono bloccate.</p>';
+ d.nuovi.forEach((n,i)=>{h+='<p><b>Modello nuovo: '+esc(n.modello)+'</b> '+(n.collaudo?'collaudato ('+esc(n.collaudo)+'), si può scegliere':'da collaudare, non ancora selezionabile')+' <button class="ign" data-i="'+i+'">ignora</button></p>';});
+ h+='<table style="border-collapse:collapse;font-size:13px;width:100%"><tr><th '+td+'>agente</th><th '+td+'>modello</th><th '+td+'>impegno</th><th '+td+'></th><th '+td+'>stato</th></tr>';
+ d.ruoli.forEach((r,i)=>{h+='<tr data-i="'+i+'"><td '+td+'>'+esc(r.nome)+'</td><td '+td+'>'+sel("m",r.modello,r.modelli)+'</td><td '+td+'>'+sel("e",r.impegno,r.impegni)+'</td><td '+td+'><button class="app" disabled>applica</button></td><td '+td+'>'+
+  (r.collegato?'vale dal prossimo lancio':'<b>scelta solo annotata</b>: la skill usa ancora '+esc(r.in_uso.join(" / ")))+(r.il?' <span class="nota">scelto il '+gg(r.il)+'</span>':'')+
+  (r.ultimo?'<br><span class="nota">ultimo lancio '+gg(r.ultimo.ora)+': '+esc(r.ultimo.modello)+' / '+esc(r.ultimo.impegno)+'</span>':'')+'</td></tr>';});
+ h+='</table><h2 style="font-size:14px;margin:18px 0 6px">Altri agenti <span class="nota">sola lettura</span></h2><table style="border-collapse:collapse;font-size:13px;width:100%">';
+ d.lettura.forEach(r=>{h+='<tr><td '+td+'>'+esc(r.nome)+'</td><td '+td+'>'+esc(r.modello)+'</td><td '+td+'>'+esc(r.impegno)+'</td><td '+td+' class="nota">'+esc(r.dove)+'</td></tr>';});
+ h+='</table><p class="nota">Ultimo controllo dei modelli nuovi: '+gg(d.controllo)+Object.entries(d.fonti).map(([f,x])=>x.errore?' &middot; '+esc(f)+' non letto: '+esc(x.errore):'').join("")+' <button id="mctl">controlla adesso</button></p>';
+ b.innerHTML=h;
+ b.querySelectorAll("tr[data-i]").forEach(t=>{const r=d.ruoli[t.dataset.i],m=t.querySelector(".m"),e=t.querySelector(".e"),a=t.querySelector(".app");
+  m.onchange=e.onchange=()=>{a.disabled=!!d.errore||(m.value===r.modello&&e.value===r.impegno);};
+  a.onclick=()=>{a.disabled=true;inv("/modelli/imposta",{ruolo:r.id,modello:m.value,impegno:e.value,rev:d.rev});};});
+ b.querySelectorAll(".ign").forEach(x=>x.onclick=()=>inv("/modelli/ignora",d.nuovi[x.dataset.i]));
+ document.getElementById("mctl").onclick=e=>{e.target.disabled=true;e.target.textContent="controllo…";inv("/modelli/controlla",{});};
+ }).catch(()=>{b.innerHTML='<h2 style="font-size:14px;margin:24px 0 6px">Modelli</h2><p>Pannello non disponibile: il servizio del cruscotto va riavviato.</p>';});}
+carica();})();
+"""
+
+
+def pagina_saggi():
+    """Pagina a sé dei Saggi: stato in tempo reale, consumi, lanci da fermare. Sotto, il pannello Modelli."""
+    return ('<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<title>Saggi | Cruscotto Daily</title><style>:root{color-scheme:light dark}body{font:14px -apple-system,system-ui,sans-serif;margin:0 auto;padding:16px 20px;max-width:1100px;'
+            'background:#16150f;color:#e8e6df}@media (prefers-color-scheme:light){body{background:#fafaf7;color:#1c1b17}}a{color:inherit}.nota{opacity:.7;font-size:12px}'
+            'button{font:inherit;font-size:12px;cursor:pointer}h1{font-size:18px;margin:4px 0 10px}</style></head><body>'
+            '<p><a href="/">&larr; cruscotto</a></p><h1>Saggi</h1><p class="nota" id="saggi-h"></p>'
+            '<script>' + SAGGI_JS.replace('document.querySelector("header")', 'null').replace('box.scrollIntoView({behavior:"smooth"})', '0') + '</script>' + ('<script>' + MODELLI_JS + '</script>' if MODELLI else '') + '</body></html>')
+
+
 def js_sicuro(x):
     """JSON da mettere dentro <script>: "<" diventa \\u003c, così un "</script>" nei dati non chiude lo script."""
     return json.dumps(x, ensure_ascii=False).replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
@@ -664,8 +721,15 @@ def pagina(righe, ore, ordine=None, live=False, fatti=None, fissate=(), calde=12
     pann_c = consumi(righe, pers)
     nomi_p = pers.get("nomi") or {}
     note_p = pers.get("note") or {}
+    try:  # sessioni al lavoro adesso (hook di Claude Code, stessa fonte del deck): bordo che pulsa
+        _st = json.load(open(os.path.expanduser("~/claude-status-led/state.json")))
+        _lav = {k for k, v in _st.items() if isinstance(v, dict) and v.get("s") == "Y" and time.time() - float(v.get("t") or 0) < 3 * 3600}
+    except Exception:
+        _lav = set()
+    for r in righe:
+        r["lav"] = any(c in _lav for c in r.get("cli") or [])
     for r in righe:  # "fatto" vale finché la sessione non riprende a lavorare
-        r["fatto"] = r["id"] in fatti and r["ult"] <= _num(fatti[r["id"]])
+        r["fatto"] = r["id"] in fatti and int(r["ult"]) <= _num(fatti[r["id"]])  # interi come data-u del pulsante
         if r["fatto"]:
             r["attesa"] = r["guarda"] = False
         r["fissa"] = r["id"] in fissate
@@ -703,7 +767,8 @@ def pagina(righe, ore, ordine=None, live=False, fatti=None, fissate=(), calde=12
             continue
         att = sum(r["attesa"] for r in ra)
         ea = E(a, quote=True)
-        nav.append(f'<a href="#{ea}">{E(nome)} <b>{len(ra)}</b>{f" <i title=\"aspettano te\">&#9203; {att}</i>" if att else ""}</a>')
+        segno = f' <i title="aspettano te">&#9203; {att}</i>' if att else ""
+        nav.append(f'<a href="#{ea}">{E(nome)} <b>{len(ra)}</b>{segno}</a>')
         comm = {}
         for r in ra:
             comm.setdefault(r["comm"], []).append(r)
@@ -732,11 +797,15 @@ def pagina(righe, ore, ordine=None, live=False, fatti=None, fissate=(), calde=12
                        f'<button class="ed live" data-chiave="a:{ea}" title="rinomina">&#9998;</button></h2>{corpo}</section>')
     # fascia WORKING: fissate (sempre) + sessioni con attività nelle ultime `calde` ore; restano anche nel loro gruppo
     ora_ms = time.time() * 1000
-    hot = [r for r in tutte if r["fissa"] or r["ult"] >= ora_ms - calde * 3600 * 1000]
-    hot.sort(key=lambda r: (not r["attesa"], r["ult"] if r["attesa"] else -r["ult"]))  # prima chi aspetta te, da più tempo in alto
+    # chi aspetta te c'è sempre, anche se fermo da più di `calde` ore (12/12/2026: restava solo nella sua area)
+    hot = [r for r in tutte if r["attesa"] or r["fissa"] or r["ult"] >= ora_ms - calde * 3600 * 1000]
+    vecchie = (pers or {}).get("ordine_vista") == "u+"
+    hot.sort(key=lambda r: (not r["attesa"], r["ult"] if (r["attesa"] and vecchie) else -r["ult"]))  # prima chi aspetta te, la più recente in alto (come il deck)
+    # chi aspetta te sta in cima una per una, fuori dalle famiglie: una figlia in attesa non resta sotto una madre che non aspetta
+    hot_att, hot_resto = [r for r in hot if r["attesa"]], [r for r in hot if not r["attesa"]]
     if hot:
         blocchi.insert(0, f'<section class="hot" id="working" data-k="working"><h2><span class="fr">&#9662;</span> In corso <span class="nota">chi aspetta te in alto, poi le fissate &#128204; e le attive nelle ultime {calde:g} ore &middot; {len(hot)}</span></h2>'
-                          f'<div class="g">{albero(hot, massimo, pers)}</div></section>')
+                          f'<div class="g">{"".join(tessera(r, massimo, pers) for r in hot_att)}{albero(hot_resto, massimo, pers)}</div></section>')
     sel = [r for r in tutte if r["id"] in set(pers.get("scelte") or [])] if not scelta else []
     if sel:
         sel.sort(key=lambda r: -r["ult"])
@@ -748,7 +817,7 @@ def pagina(righe, ore, ordine=None, live=False, fatti=None, fissate=(), calde=12
             avv += '<p class="avv-sc">nessuna sessione scelta: opzioni &rarr; &#9745; scegli sessioni</p>'
         blocchi.insert(0, avv)
     gen = datetime.now().strftime("%d/%m/%Y %H:%M")
-    tot = sum(r["attesa"] for r in righe)
+    tot = len(hot_att)  # quante ne mostra il filtro "aspettano te": le stesse di "In corso"
     return f'''<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Cruscotto Daily {gen}</title>
 <style>{RX_CSS}
 :root{{--bg:#1c1b19;--pan:#262522;--bd:#3a3834;--tx:#ece9e3;--tx2:#a8a39a;--acc:#d97757}}
@@ -826,6 +895,7 @@ body.v-min .cache{{grid-area:p;font-size:10px}} body.v-min .cache svg.tri{{width
 #avviso.on{{display:block}}
 .proposte{{border:2px solid #39ff14;box-shadow:0 0 12px 2px rgba(57,255,20,.6);border-radius:8px;padding:4px 8px}} .proposte h2{{color:#39ff14}} .prop{{border-left:4px solid #39ff14;margin:6px 0;padding:4px 8px}} .prop p{{margin:3px 0}} .prop small{{opacity:.7;display:block;word-break:break-all}} .pb button{{margin:4px 6px 0 0}}
 .t.appr,.fam>.t.appr{{border:2px solid var(--cv)!important;box-shadow:0 0 6px 1px color-mix(in srgb,var(--cv) 45%,transparent)}} .t.risp,.fam>.t.risp{{border:2px solid var(--cg)!important;box-shadow:0 0 8px 1px color-mix(in srgb,var(--cg) 55%,transparent)}}
+@keyframes plav{{0%,100%{{border-color:#5a6270;box-shadow:0 0 0 1px rgba(120,135,155,.25)}}50%{{border-color:#c9d6ea;box-shadow:0 0 14px 4px rgba(170,195,235,.9)}}}}html .t.lav{{position:relative}}html .t.lav::after{{content:"";position:absolute;inset:-4px;border:2px solid #d4e2f7;border-radius:10px;pointer-events:none;animation:plav2 1.3s ease-in-out infinite!important}}@keyframes plav2{{0%,100%{{opacity:.1}}50%{{opacity:1}}}}
 @keyframes pv{{0%,100%{{box-shadow:0 0 3px 1px color-mix(in srgb,var(--cv) 30%,transparent)}}50%{{box-shadow:0 0 12px 3px color-mix(in srgb,var(--cv) 80%,transparent)}}}}@keyframes pg{{0%,100%{{box-shadow:0 0 3px 1px color-mix(in srgb,var(--cg) 30%,transparent)}}50%{{box-shadow:0 0 12px 3px color-mix(in srgb,var(--cg) 80%,transparent)}}}}@keyframes pa{{0%,100%{{opacity:1}}50%{{opacity:.35}}}}@keyframes pp{{0%,100%{{outline-color:var(--cp)}}50%{{outline-color:color-mix(in srgb,var(--cp) 35%,transparent)}}}}
 html.bl-v .t.appr{{animation:pv 3s ease-in-out infinite}} html.bl-g .t.risp{{animation:pg 3s ease-in-out infinite}} html.bl-g:not(.bl-v) .t.doppio{{animation:pg 3s ease-in-out infinite}} html.bl-a .t.sc::after{{animation:pa 3s ease-in-out infinite}} html.bl-p .t.ev{{animation:pp 3s ease-in-out infinite}} html.bl-v.bl-p .t.appr.ev{{animation:pv 3s ease-in-out infinite,pp 3s ease-in-out infinite}} html.bl-g.bl-p .t.risp.ev{{animation:pg 3s ease-in-out infinite,pp 3s ease-in-out infinite}}
 @media (prefers-reduced-motion:reduce){{html .t,html .t::after,.cache svg.tri{{animation:none!important}}}}
@@ -871,6 +941,7 @@ html.t2 #fa,html.t2 #men{{display:none}}
 #t2bar button{{min-width:38px;min-height:34px;font-size:16px}}
 #t2sheet{{display:none;position:absolute;right:0;top:46px;z-index:6;background:var(--pan);border:1px solid var(--bd);border-radius:10px;padding:12px;gap:8px;flex-wrap:wrap;max-width:min(560px,94vw)}}
 #t2sheet.ap{{display:flex}}
+nav>#pcons,nav>#pagt,nav>#opzioni,nav>#legenda,nav>#pcopie{{max-height:calc(100vh / var(--zm,1) - 120px);max-height:calc(100dvh / var(--zm,1) - 120px);overflow-y:auto;overscroll-behavior:contain;width:100%;box-sizing:border-box}}
 html.t2 .aree-nav{{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}}
 html.t2 .aree-nav::-webkit-scrollbar{{display:none}}
 html.t2 .aree-nav a{{flex:none;white-space:nowrap}}
@@ -883,7 +954,7 @@ html.t2.t2s #t2bar button,html.t2.t2s #t2bar #cerca{{min-height:26px;padding-top
 #t2sheet{{position:fixed;left:0;right:0;top:auto;bottom:0;max-width:none;border-radius:16px 16px 0 0;padding:16px 14px calc(18px + env(safe-area-inset-bottom));box-shadow:0 -8px 30px rgba(0,0,0,.45)}}
 #t2sheet button,#t2bar button{{min-height:44px;min-width:44px}}
 html.t2 .aree-nav a{{padding:9px 12px}}}}
-</style><script>document.documentElement.classList.add("p2");(function(){{var q=location.search;if(/[?&]t2=1/.test(q))localStorage.setItem("t2","1");if(/[?&]t2=0/.test(q))localStorage.setItem("t2","0");if(localStorage.getItem("t2")!=="0")document.documentElement.classList.add("t2");}})();window.zoomA=function(d){{var z=parseFloat(localStorage.getItem("zoom"))||1;z=d===0?1:Math.min(2.5,Math.max(0.5,Math.round((z+d)*10)/10));localStorage.setItem("zoom",z);document.documentElement.style.zoom=z;var e=document.getElementById("zv");if(e)e.textContent=Math.round(z*100)+"%";}};document.documentElement.style.zoom=parseFloat(localStorage.getItem("zoom"))||1;document.addEventListener("DOMContentLoaded",function(){{var e=document.getElementById("zv");if(e)e.textContent=Math.round((parseFloat(localStorage.getItem("zoom"))||1)*100)+"%";}});{{if(localStorage.getItem("term")==="1"){{localStorage.setItem("tema","term");localStorage.removeItem("term");}}if(localStorage.getItem("tema")==="term")document.documentElement.classList.add("term");}}/* passo 2 adottato il 03/12/2026: un segnale per tessera, aree in elenco */</script></head><body class="{'' if live else 'statico'}">
+</style><script>document.documentElement.classList.add("p2");(function(){{var q=location.search;if(/[?&]t2=1/.test(q))localStorage.setItem("t2","1");if(/[?&]t2=0/.test(q))localStorage.setItem("t2","0");if(localStorage.getItem("t2")!=="0")document.documentElement.classList.add("t2");}})();window.zoomA=function(d){{var z=parseFloat(localStorage.getItem("zoom"))||1;z=d===0?1:Math.min(2.5,Math.max(0.5,Math.round((z+d)*10)/10));localStorage.setItem("zoom",z);document.documentElement.style.zoom=z;document.documentElement.style.setProperty("--zm",z);var e=document.getElementById("zv");if(e)e.textContent=Math.round(z*100)+"%";}};document.documentElement.style.zoom=parseFloat(localStorage.getItem("zoom"))||1;document.documentElement.style.setProperty("--zm",parseFloat(localStorage.getItem("zoom"))||1);document.addEventListener("DOMContentLoaded",function(){{var e=document.getElementById("zv");if(e)e.textContent=Math.round((parseFloat(localStorage.getItem("zoom"))||1)*100)+"%";}});{{if(localStorage.getItem("term")==="1"){{localStorage.setItem("tema","term");localStorage.removeItem("term");}}if(localStorage.getItem("tema")==="term")document.documentElement.classList.add("term");}}/* passo 2 adottato il 03/12/2026: un segnale per tessera, aree in elenco */</script></head><body class="{'' if live else 'statico'}">
 <header><h1>&#10095; cruscotto daily</h1><span id="ora"></span><span class="per">periodo: <select id="per"><option value="6">6 ore</option><option value="12">12 ore</option><option value="24">24 ore</option><option value="48">48 ore</option><option value="72">72 ore</option><option value="168">1 settimana</option><option value="720">1 mese</option><option value="2160">3 mesi</option><option value="4320">6 mesi</option><option value="dal">dal giorno...</option></select><input type="date" id="dal" class="hide"> &middot; aggiornato {gen}</span>
 {AUDIO_LINK}<span><span class="k">{len(righe)}</span> sessioni</span><span id="aspettano" role="button" tabindex="0" style="cursor:pointer" title="mostra solo chi aspetta te (di nuovo per tutte)"><span class="k a">{tot}</span> aspettano te</span></header>
 <nav><input id="cerca" type="search" placeholder="cerca..."><button id="fa" title="nasconde le sessioni che non aspettano niente da te">&#9203; solo chi aspetta me</button><button id="agf" title="mostra solo le sessioni con subagenti al lavoro">&#9881; <span id="agn">0</span> agenti al lavoro</button><button id="solosel" title="mostra solo le sessioni della tua selezione (opzioni &rarr; scegli sessioni)">&#9745; solo le mie spuntate</button><button id="agg" title="ricarica adesso i dati delle sessioni">&#8635; aggiorna</button><span class="zoom" title="dimensione del testo su questo dispositivo (resta salvata)"><button onclick="zoomA(-0.1)">A&minus;</button><button id="zv" onclick="zoomA(0)" title="torna al 100%">100%</button><button onclick="zoomA(0.1)">A+</button></span><button id="men" title="opzioni, legenda, copie">&#9776; menu</button><span id="menu" class="hide"><button id="opz" title="viste, ordine, raggruppamento, finestre, tema">&#9881; opzioni</button><button id="leg" title="cosa vogliono dire colori e segni">&#9432; legenda</button><button id="cons" title="token consumati nel periodo scelto, per sessione e per gruppo">&#128202; consumi</button><button id="agm" title="subagenti per tipo negli ultimi 30 giorni: lanci, token, durata, esiti">&#9881; agenti</button>{'<button id="cop" title="copie dei dati sul NAS, solo da questo Mac">&#128450; copie</button>' if (pers or {}).get('_locale') else ''}</span><div id="legenda" class="hide"><p><b>Bordo della tessera</b>: <span class="lg" style="border-color:var(--cv)"></span> verde = da approvare &middot; <span class="lg" style="border-color:var(--cg)"></span> giallo = attende una tua risposta &middot; senza colore con &#9203; 2 h = ferma su un&#39;azione tua da 2 ore &middot; <span class="ta nvt">da guardare</span> = risultato nuovo non ancora aperto</p><p><b>Anelli</b>: <span class="lg" style="outline:2px solid var(--cp);outline-offset:2px"></span> viola = evidenziata da te &middot; <span class="lg" style="outline:2px solid var(--ca);outline-offset:2px"></span> azzurro = segnalata da Claude (la &#10005; la toglie)</p><p><b>Segni</b>: &#128204; fissata &middot; &#128421; finestra aperta &middot; &#9684; token del periodo (clic: radiografia) &middot; frecce = sessione avviata da quella sopra &middot; &#9881; subagenti della sessione nelle ultime 24 ore, "al lavoro" se scritti negli ultimi 90 s (clic: elenco)</p><p><b>In corso</b>: chi aspetta te (da più tempo in alto), poi fissate e attive nelle ultime 12 ore &middot; sotto, le aree &middot; colori, lampeggio e segnali tecnici (cache, contesto) in opzioni &middot; striscia rossa con la percentuale = contesto oltre l&#39;85% della soglia di compattazione (si vede sempre)</p></div><div id="pcons" class="hide">{pann_c}</div><div id="pagt" class="hide">{pannello_agenti()}</div><div id="pcopie" class="hide">{'<section id="copie" class="chiuso" data-k="copie"><h2><span class="fr">&#9662;</span> Copie <span class="nota">riservato a questo Mac &middot; copia snella giornaliera sul NAS</span></h2><div id="copie-l" class="nota-c">clic sul titolo per vedere le copie</div></section>' if (pers or {}).get("_locale") else ''}</div><div id="opzioni" class="hide"><span class="vis">vista: <button data-v="min">&#9776; compatta</button><button data-v="med">&#9638; riepilogo</button><button data-v="full">&#9707; tutto</button></span><span class="ord">ordina: <select id="ord"><option value="u-">recenti in alto</option><option value="u+">vecchie in alto</option><option value="az">alfabetico A&rarr;Z</option><option value="man">a mano (trascinamento)</option><option value="a">in attesa prima</option></select></span><span class="crit">raggruppa per: <select id="crit" class="live"><option value="code">gruppi di Code</option><option value="cartelle">cartella di lavoro</option><option value="scelta">scelta mia</option></select> <button id="scegli" class="live" title="spunta le sessioni da mostrare nella vista scelta mia">&#9745; scegli sessioni</button></span><div id="albsel" class="hide"></div><span class="fin">finestre Claude: <select id="fmod" title="come disporle"><option value="auto">automatica</option><option value="principale">principale grande + altre</option><option value="colonne">colonne affiancate</option><option value="griglia">griglia</option></select> <button data-n="2">2</button><button data-n="3">3</button><button data-n="4">4</button><button data-n="6">6</button><button data-n="0">tutte</button> <i id="fn"></i></span><button id="nuova" class="live" title="crea un'area tua">+ area</button><button id="sopra" title="tiene il cruscotto sopra le altre finestre (solo nell'app Cruscotto Daily)">&#128204; sempre sopra</button><span class="segn">segnali: <label title="da approvare"><input type="color" data-var="--cv"> verde <input type="checkbox" data-bl="v"> lampeggia</label><label title="attende risposta"><input type="color" data-var="--cg"> giallo <input type="checkbox" data-bl="g"> lampeggia</label><label title="segnalata da Claude"><input type="color" data-var="--ca"> azzurro <input type="checkbox" data-bl="a"> lampeggia</label><label title="evidenziata da te"><input type="color" data-var="--cp"> viola <input type="checkbox" data-bl="p"> lampeggia</label><button id="ripr" title="colori e lampeggio predefiniti">ripristina predefiniti</button></span><label class="tecl" title="triangolo della cache dei prompt e striscia colorata del contesto: azzurro fino a met&agrave; della soglia di compattazione, ocra verso l&#39;80%, rosso vicino al 100%"><input type="checkbox" id="tec"> mostra segnali tecnici</label><span class="tema">tema: <button data-m="scuro" title="scuro">&#9789;</button><button data-m="chiaro" title="chiaro">&#9728;</button><button data-m="sistema" title="come il sistema">&#9680;</button><button data-m="term" title="terminale">&gt;_</button></span></div><div class="aree-nav">{"".join(nav)}</div></nav>
@@ -894,11 +965,14 @@ html.t2 .aree-nav a{{padding:9px 12px}}}}
 <script>
 const H={{"Content-Type":"application/json","X-Cruscotto":"1"}};
 function rifiuto(r){{if(!r.ok){{const av=document.getElementById("avviso");av.textContent=r.status==403?"non consentito da questo dispositivo":"non salvato (errore "+r.status+")";av.classList.add("on");setTimeout(()=>av.classList.remove("on"),5000);throw new Error("rifiuto");}}return r;}}
-function post(u,o){{return fetch(u,{{method:"POST",headers:H,body:JSON.stringify(o)}}).then(rifiuto);}}
-function act(u){{return fetch(u,{{headers:{{"X-Cruscotto":"1"}}}});}}
+let pend=0,tAuto=Date.now();function nonrete(e){{const av=document.getElementById("avviso");if(av){{av.textContent="non salvato: cruscotto non raggiungibile";av.classList.add("on");setTimeout(()=>av.classList.remove("on"),6000);}}throw e;}}
+function post(u,o){{pend++;return new Promise(r=>r(fetch(u,{{method:"POST",headers:H,body:JSON.stringify(o)}}))).catch(nonrete).then(rifiuto).finally(()=>{{pend--;}});}}
+function occupato(){{const a=document.getElementById("albsel");return !!(modifica||trasc||pend>0||window.ALB_CARICA||(a&&a.getClientRects().length>0));}}
+function act(u){{pend++;return new Promise(r=>r(fetch(u,{{headers:{{"X-Cruscotto":"1"}}}}))).finally(()=>{{pend--;}});}}
+function avvisa(m){{const av=document.getElementById("avviso");if(!av)return;av.textContent=m;av.classList.add("on");setTimeout(()=>av.classList.remove("on"),7000);}}
 function tema(m){{const era=document.documentElement.classList.contains("term");if((m==="term")!==era){{localStorage.setItem("tema",m);location.reload();return;}}document.documentElement.dataset.tema=m;localStorage.setItem("tema",m);document.querySelectorAll(".tema button").forEach(b=>b.classList.toggle("on",b.dataset.m==m));}}
 document.querySelectorAll(".tema button").forEach(b=>b.onclick=()=>tema(b.dataset.m));tema(localStorage.getItem("tema")||"sistema");
-const CRIT={js_sicuro(pers.get("criterio") if pers.get("criterio") in ("code", "cartelle", "scelta") else "code")};const SCELTE={js_sicuro([str(x) for x in (pers.get("scelte") or []) if isinstance(x, str)])};const LIVE={'true' if live else 'false'};
+const CRIT={js_sicuro(pers.get("criterio") if pers.get("criterio") in ("code", "cartelle", "scelta") else "code")};const SCELTE={js_sicuro([str(x) for x in (pers.get("scelte") or []) if isinstance(x, str)])};const LIVE={'true' if live else 'false'};const LOC={'true' if pers.get('_locale') else 'false'};
 const ORE={ore:g};
 function oggiLoc(d){{const p=n=>String(n).padStart(2,"0");return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate());}}
 function oreDal(v){{return Math.max(1,(Date.now()-new Date(v+"T00:00").getTime())/3600000);}}
@@ -910,8 +984,8 @@ if(sd){{sel.value="dal";dal.classList.remove("hide");dal.value=sd;}}else if(pr.i
 sel.onchange=()=>{{if(sel.value=="dal"){{dal.classList.remove("hide");dal.showPicker&&dal.showPicker();}}else{{localStorage.removeItem("dal");localStorage.setItem("ore",sel.value);vaiOre(Number(sel.value));}}}};
 dal.onchange=()=>{{if(dal.value){{localStorage.setItem("dal",dal.value);vaiOre(oreDal(dal.value));}}}};}})();
 function sopra(v){{const b=document.getElementById("sopra");if(b)b.classList.toggle("on",v=="1");}}
-if(LIVE)fetch("/sopra").then(r=>r.text()).then(sopra).catch(()=>{{}});
-document.getElementById("sopra").onclick=e=>{{const b=e.currentTarget;act("/sopra?on="+(b.classList.contains("on")?"0":"1")).then(r=>r.text()).then(sopra);}};
+if(LIVE)fetch("/sopra").then(r=>r.ok?r.text().then(sopra):null).catch(()=>{{}});
+document.getElementById("sopra").onclick=e=>{{const b=e.currentTarget;act("/sopra?on="+(b.classList.contains("on")?"0":"1")).then(r=>r.ok?r.text().then(sopra):avvisa(r.status==403?"non consentito da questo dispositivo":"non riuscito")).catch(()=>avvisa("il cruscotto non risponde"));}};
 const GG=["domenica","lunedì","martedì","mercoledì","giovedì","venerdì","sabato"];function orologio(){{const d=new Date(),p=n=>String(n).padStart(2,"0");
 document.getElementById("ora").innerHTML=p(d.getHours())+":"+p(d.getMinutes())+"<small>"+GG[d.getDay()]+" "+p(d.getDate())+"/"+p(d.getMonth()+1)+"/"+d.getFullYear()+"</small>";}}orologio();setInterval(orologio,15000);
 document.querySelectorAll(".t,.fam").forEach((t,i)=>t.dataset.i=i);
@@ -920,7 +994,7 @@ document.querySelectorAll(".t,.fam").forEach((t,i)=>t.dataset.i=i);
 function sinc(){{for(const b in M){{const e=document.getElementById(b),p=document.getElementById(M[b]);if(e&&p)e.classList.toggle('aperto',!p.classList.contains('hide'));}}}}
 document.addEventListener('click',()=>setTimeout(sinc,0));document.addEventListener('keydown',()=>setTimeout(sinc,0));sinc();}})();
 // versione: se il cruscotto viene aggiornato, la pagina si ricarica da sola
-let VER=null;if(LIVE)setInterval(()=>fetch("/versione").then(r=>r.text()).then(v=>{{if(VER&&v!==VER){{if(!modifica&&!trasc)location.reload();}}else VER=v;}}).catch(()=>{{}}),20000);
+let VER=null;if(LIVE)setInterval(()=>fetch("/versione").then(r=>r.text()).then(v=>{{if(VER&&v!==VER){{if(!occupato())location.reload();}}else VER=v;}}).catch(()=>{{}}),20000);
 document.querySelectorAll(".hot .t").forEach(t=>t.draggable=false);
 // --- cache dei prompt: triangolo nella fascia Working ---
 const TRI='<svg class="tri" viewBox="0 0 24 24"><path d="M12 3 22 20H2z" stroke-linejoin="round"/><path d="M12 9v5M12 17v.5" stroke-linecap="round"/></svg>';
@@ -937,11 +1011,24 @@ document.getElementById("avviso").onclick=e=>e.currentTarget.classList.remove("o
 cache();setInterval(cache,15000);
 // --- ordinamento ---
 document.querySelectorAll(".ramo").forEach(r=>{{const x=r.firstElementChild;if(x)["u","a","tt","i","n"].forEach(k=>{{if(x.dataset[k]!=null)r.dataset[k]=x.dataset[k];}});}});
-function ordina(m){{document.querySelectorAll(".g,.rami").forEach(g=>{{const tt=[...g.children];const v=(t,k)=>Number(t.dataset[k]);
-tt.sort((a,b)=>m=="man"?v(a,"i")-v(b,"i"):m=="u-"?v(b,"u")-v(a,"u"):m=="u+"?v(a,"u")-v(b,"u"):m=="az"?a.dataset.tt.localeCompare(b.dataset.tt,"it"):(v(b,"a")-v(a,"a"))||(v(b,"u")-v(a,"u")));
-tt.forEach(t=>g.appendChild(t));}});localStorage.setItem("ord",m);}}
+let ORD_MAC={js_sicuro((pers or {}).get("ordine_vista") if (pers or {}).get("ordine_vista") in ("u-", "u+", "az", "man", "a") else "")};
+// ultima attivita' di un blocco = la piu' recente fra tutte le sessioni che contiene (figlie comprese)
+const um=el=>Math.max(Number(el.dataset.u)||0,...[...el.querySelectorAll(".t")].map(t=>Number(t.dataset.u)||0));
+document.querySelectorAll("section[data-k]:not(.hot),.comm").forEach((x,i)=>x.dataset.i0=i);
+function ordina(m){{const cron=m=="u-"||m=="u+",sg=m=="u+"?-1:1;
+document.querySelectorAll(".g,.rami").forEach(g=>{{const w=!!g.closest("#working");if(w&&!cron)return;const v=(t,k)=>Number(t.dataset[k]);
+let tt=[...g.children],testa=[];if(w&&g.parentElement.id=="working"){{testa=tt.filter(t=>t.matches(".t.attesa"));tt=tt.filter(t=>!testa.includes(t));}}  // In corso: chi aspetta te resta in cima, ordinato anche lui per tempo
+const cmp=(a,b)=>m=="man"?v(a,"i")-v(b,"i"):cron?sg*(um(b)-um(a)):m=="az"?a.dataset.tt.localeCompare(b.dataset.tt,"it"):(v(b,"a")-v(a,"a"))||(v(b,"u")-v(a,"u"));
+tt.sort(cmp);testa.sort(cmp);
+testa.concat(tt).forEach(t=>g.appendChild(t));}});
+// in ordine di tempo si riordinano anche le commesse dentro l'area e le aree fra loro; negli altri modi tornano com'erano
+const blocchi=(xx)=>{{if(!xx.length)return;const p=xx[0].parentElement,dopo=xx[xx.length-1].nextSibling;xx.sort((a,b)=>cron?sg*(um(b)-um(a)):a.dataset.i0-b.dataset.i0);xx.forEach(x=>p.insertBefore(x,dopo));}};
+document.querySelectorAll("section[data-k]:not(.hot)").forEach(s=>blocchi([...s.children].filter(x=>x.matches(".comm"))));
+const ss=[...document.querySelectorAll("section[data-k]:not(.hot)")];const pp=new Set(ss.map(x=>x.parentElement));pp.forEach(p=>blocchi(ss.filter(x=>x.parentElement===p)));
+if(LIVE&&LOC&&m!==ORD_MAC){{ORD_MAC=m;post("/personalizza",{{tipo:"ordine",valore:m}}).catch(()=>{{}});}}  // lo Stream Deck segue l'ordine scelto qui
+localStorage.setItem("ord",m);}}
 document.querySelectorAll(".fam").forEach(f=>{{const v=f.querySelector(".t");f.dataset.i=v?v.dataset.i:0;}});
-const so=document.getElementById("ord");const om=localStorage.getItem("ord");so.value=["u-","u+","az","man","a"].includes(om)?om:"man";so.onchange=()=>ordina(so.value);ordina(so.value);
+const so=document.getElementById("ord");const om=LOC&&ORD_MAC?ORD_MAC:localStorage.getItem("ord");so.value=["u-","u+","az","man","a"].includes(om)?om:"u-";so.onchange=()=>ordina(so.value);ordina(so.value);
 function attese(){{const n=Date.now();document.querySelectorAll(".q[data-ms]").forEach(q=>{{const m=Math.max(0,(n-+q.dataset.ms)/60000);
 q.textContent="\u23F3 "+(m<60?Math.round(m)+" min":m<1440?Math.floor(m/60)+" h":Math.floor(m/1440)+" g");q.classList.toggle("q1",m>=60&&m<240);q.classList.toggle("q4",m>=240);}});}}
 attese();setInterval(attese,60000);
@@ -952,7 +1039,7 @@ const inCorso=new Set([...document.querySelectorAll("#working .t")].map(t=>t.dat
 // con "solo chi aspetta me" ogni sessione compare una volta: le copie nelle aree di quelle già in In corso si nascondono
 document.querySelectorAll(".t").forEach(t=>t.classList.toggle("hide",(on&&!t.classList.contains("attesa"))||(on&&!t.closest("#working")&&inCorso.has(t.dataset.k))||(q&&!t.dataset.tt.includes(q))));
 document.querySelectorAll(".fam").forEach(f=>f.classList.toggle("hide",!f.querySelector(".t:not(.hide)")));
-document.querySelectorAll(".comm,section").forEach(s=>s.classList.toggle("hide",(on||q)&&!s.querySelector(".t:not(.hide)")));
+document.querySelectorAll(".comm,section:not(#copie)").forEach(s=>s.classList.toggle("hide",(on||q)&&!s.querySelector(".t:not(.hide)")));
 localStorage.setItem("soloq",on?"1":"0");sessionStorage.setItem("cerca",ce.value);}}
 fa.classList.toggle("on",localStorage.getItem("soloq")=="1");ce.value=sessionStorage.getItem("cerca")||"";
 fa.onclick=()=>{{fa.classList.toggle("on");filtra();}};ce.oninput=filtra;
@@ -962,9 +1049,9 @@ document.querySelectorAll(".t").forEach(t=>t.open=(v=="full"));localStorage.setI
 document.querySelectorAll(".vis button").forEach(b=>b.onclick=()=>vista(b.dataset.v));vista(localStorage.getItem("vista")||"med");
 // tessere aperte: si riaprono dopo l'aggiornamento automatico
 const aperte=new Set(JSON.parse(sessionStorage.getItem("aperte")||"[]"));
-function visto(t){{if(!LIVE||!t||!t.classList.contains("nv"))return;post("/personalizza",{{tipo:"visto",id:t.dataset.k,u:+t.dataset.u}}).then(()=>{{document.querySelectorAll('.t[data-k="'+t.dataset.k+'"]').forEach(x=>{{x.classList.remove("nv");x.querySelectorAll(".ta.nvt").forEach(s=>s.remove());}});}}).catch(()=>{{}});}}
-document.querySelectorAll(".t").forEach(t=>{{t.addEventListener("toggle",()=>{{if(t.open)visto(t);}});}});
-document.addEventListener("click",e=>{{const a=e.target.closest("a.apri");if(a)visto(a.closest(".t"));}},true);
+function visto(t){{if(!LIVE||!LOC||!t||!t.classList.contains("nv"))return;post("/personalizza",{{tipo:"visto",id:t.dataset.k,u:+t.dataset.u}}).then(()=>{{document.querySelectorAll('.t[data-k="'+t.dataset.k+'"]').forEach(x=>{{x.classList.remove("nv");x.querySelectorAll(".ta.nvt").forEach(s=>s.remove());}});}}).catch(()=>{{}});}}
+document.querySelectorAll(".t").forEach(t=>{{const su=t.querySelector("summary");if(su)su.addEventListener("click",e=>{{if(!t.open&&!e.target.closest("button,a,input"))visto(t);}});}});
+
 document.querySelectorAll(".t").forEach(t=>{{if(aperte.has(t.dataset.k))t.open=true;t.addEventListener("toggle",()=>{{if(document.body.classList.contains("v-full"))return;t.open?aperte.add(t.dataset.k):aperte.delete(t.dataset.k);sessionStorage.setItem("aperte",JSON.stringify([...aperte]));}});}});
 filtra();
 // --- chiudi / apri gruppi (clic sul titolo) ---
@@ -976,14 +1063,15 @@ el.classList.toggle("chiuso");el.classList.contains("chiuso")?chiusi.add(chiaveG
 // --- rinomina e note (in linea: la finestra dell'app non mostra i riquadri di dialogo) ---
 let modifica=false;
 function inLinea(el,valore,salvaFn){{modifica=true;el.contentEditable="true";el.textContent=valore;el.focus();document.getSelection().selectAllChildren(el);
-let finito=false;const fine=ok=>{{if(finito)return;finito=true;el.contentEditable="false";modifica=false;el.onkeydown=el.onblur=null;if(ok)salvaFn(el.textContent.trim()).then(()=>location.reload());else location.reload();}};
+let finito=false;const fine=ok=>{{if(finito)return;finito=true;const kd=el.onkeydown,bl=el.onblur;el.contentEditable="false";modifica=false;el.onkeydown=el.onblur=null;if(ok&&el.textContent.trim().length>500){{finito=false;modifica=true;el.contentEditable="true";el.onkeydown=kd;el.focus();avvisa("testo di "+el.textContent.trim().length+" caratteri: il massimo è 500, accorcialo");return;}}
+if(ok){{modifica=true;salvaFn(el.textContent.trim()).then(()=>location.reload(),()=>{{finito=false;modifica=true;el.contentEditable="true";el.onkeydown=kd;el.onblur=null;el.focus();avvisa("non salvato: il testo resta in modifica, premi Invio per riprovare o Esc per annullare");}});}}else location.reload();}};
 el.onkeydown=e=>{{if(e.key=="Enter"){{e.preventDefault();fine(true);}}if(e.key=="Escape"){{e.preventDefault();fine(false);}}}};el.onblur=()=>fine(true);}}
 document.querySelectorAll("button.ed[data-chiave]").forEach(b=>b.onclick=e=>{{e.stopPropagation();const t=b.parentNode.querySelector(".tit");inLinea(t,t.textContent,v=>post("/personalizza",{{tipo:"nome",chiave:b.dataset.chiave,valore:v}}));}});
-document.querySelectorAll("button.ed[data-nota]").forEach(b=>b.onclick=e=>{{e.stopPropagation();const c=b.closest(".comm");let p=c.querySelector(".nota-c");if(!p){{p=document.createElement("p");p.className="nota-c";c.querySelector("h3").after(p);}}
+document.querySelectorAll("button.ed[data-nota]").forEach(b=>b.onclick=e=>{{e.stopPropagation();if(modifica)return;const c=b.closest(".comm");let p=c.querySelector(".nota-c");if(!p){{p=document.createElement("p");p.className="nota-c";c.querySelector("h3").after(p);}}
 inLinea(p,b.dataset.v,v=>post("/personalizza",{{tipo:"nota",chiave:b.dataset.nota,valore:v}}));}});
-document.querySelectorAll("button.nt").forEach(b=>b.onclick=e=>{{e.preventDefault();const t=b.closest(".t");let p=t.querySelector(".nota-t");if(!p){{p=document.createElement("p");p.className="nota-t";t.querySelector("summary").appendChild(p);}}
+document.querySelectorAll("button.nt").forEach(b=>b.onclick=e=>{{e.preventDefault();if(modifica)return;const t=b.closest(".t");let p=t.querySelector(".nota-t");if(!p){{p=document.createElement("p");p.className="nota-t";t.querySelector("summary").appendChild(p);}}
 inLinea(p,b.dataset.v,v=>post("/personalizza",{{tipo:"nota",chiave:b.dataset.id,valore:v}}));}});
-document.getElementById("nuova").onclick=()=>{{const s=document.createElement("section");s.innerHTML='<h2><span class="tit"></span></h2>';{{const rif=document.querySelector("section:not(.hot)");if(rif)rif.before(s);else document.body.appendChild(s);}}
+document.getElementById("nuova").onclick=()=>{{const s=document.createElement("section");s.innerHTML='<h2><span class="tit"></span></h2>';{{const rif=document.querySelector("body>section:not(.hot):not(#copie)")||document.querySelector("section:not(.hot):not(#copie)");if(rif)rif.before(s);else document.body.appendChild(s);}}
 inLinea(s.querySelector(".tit"),"Nuova area",v=>v?post("/personalizza",{{tipo:"area",valore:v}}):Promise.resolve());}};
 // --- finestre e azioni ---
 const fm=document.getElementById("fmod");fm.value=localStorage.getItem("fmod")||"auto";fm.onchange=()=>localStorage.setItem("fmod",fm.value);
@@ -991,7 +1079,7 @@ document.querySelectorAll(".tarea").forEach(b=>b.onclick=e=>{{e.preventDefault()
 document.querySelectorAll(".fin button").forEach(b=>b.onclick=()=>act("/disponi?n="+b.dataset.n+"&m="+document.getElementById("fmod").value).then(r=>r.json()).then(j=>{{
 document.getElementById("fn").textContent=j.errore?("errore: "+j.errore):(j.disposte+" di "+j.finestre+" aperte"+(j.griglia?" · griglia "+j.griglia:"")+(j.disposte<j.finestre?" (le altre non entrano)":""));}}).catch(()=>{{document.getElementById("fn").textContent="servizio non raggiungibile";}}));
 document.querySelectorAll("a.apri").forEach(a=>a.onclick=e=>{{if(!LIVE)return;e.preventDefault();const av=document.getElementById("avviso");av.innerHTML="apro la sessione...";av.classList.add("on");
-act("/apri?id="+encodeURIComponent(a.dataset.id)+"&t="+encodeURIComponent(a.dataset.t)+"&m="+(a.dataset.m||"qui")).then(r=>r.text()).then(m=>{{av.textContent=m||"fatto";setTimeout(()=>av.classList.remove("on"),5000);}}).catch(()=>{{av.textContent="servizio non raggiungibile";}});}});
+act("/apri?id="+encodeURIComponent(a.dataset.id)+"&t="+encodeURIComponent(a.dataset.t)+"&m="+(a.dataset.m||"qui")).then(r=>r.text().then(m=>{{av.textContent=m||(r.ok?"fatto":"non aperta");if(r.ok)visto(a.closest(".t"));setTimeout(()=>av.classList.remove("on"),r.ok?5000:9000);}})).catch(()=>{{av.textContent="servizio non raggiungibile";}});}});
 document.querySelectorAll("button.fx").forEach(b=>b.onclick=e=>{{e.preventDefault();post("/fissa",{{id:b.dataset.id,on:b.dataset.on=="1"}}).then(()=>location.reload());}});
 if(LIVE)fetch("/finestre").then(r=>r.json()).then(nomi=>{{if(!Array.isArray(nomi))return;document.querySelectorAll("a.btn.apri").forEach(a=>{{
 const t=a.closest(".t"),c=nomi.includes(a.dataset.t);t.classList.toggle("win",c);a.innerHTML=c?"&#8599; porta avanti":"&#8599; apri";}});}}).catch(()=>{{}});
@@ -1038,20 +1126,20 @@ document.addEventListener("click",e=>chiudiPannelli(e));document.addEventListene
 const tec=document.getElementById("tec");document.documentElement.classList.toggle("tec",localStorage.getItem("tec")=="1");tec.checked=localStorage.getItem("tec")=="1";
 tec.onchange=()=>{{localStorage.setItem("tec",tec.checked?"1":"0");document.documentElement.classList.toggle("tec",tec.checked);}};
 const pcn=document.getElementById("pcons");document.getElementById("cons").onclick=()=>pcn.classList.toggle("hide");
-{{const pa=document.getElementById("pagt"),ba=document.getElementById("agm");if(pa&&ba)ba.onclick=()=>pa.classList.toggle("hide");}}
+{{const pa=document.getElementById("pagt"),ba=document.getElementById("agm");if(pa&&ba)ba.onclick=()=>{{pa.classList.toggle("hide");if(!pa.classList.contains("hide")&&/in calcolo/.test(pa.textContent))fetch(location.href,{{headers:{{"X-Sfondo":"1"}}}}).then(r=>r.text()).then(t=>{{const n=new DOMParser().parseFromString(t,"text/html").getElementById("pagt");if(n&&!/in calcolo/.test(n.textContent))pa.innerHTML=n.innerHTML;}}).catch(()=>{{}});}};}}
 const tc=document.getElementById("tutte-c");if(tc)tc.onclick=()=>{{pcn.classList.toggle("tutte");tc.textContent=pcn.classList.contains("tutte")?"solo le prime 10":"mostra tutte";}};
 const men=document.getElementById("menu");men.classList.toggle("hide",localStorage.getItem("menu")!="1");
 document.getElementById("men").onclick=()=>{{men.classList.toggle("hide");localStorage.setItem("menu",men.classList.contains("hide")?"0":"1");}};
 const cb=document.getElementById("cop"),pc=document.getElementById("pcopie");if(cb)cb.onclick=()=>{{pc.classList.toggle("hide");const cs=document.getElementById("copie");if(!pc.classList.contains("hide")&&cs&&cs.classList.contains("chiuso"))cs.querySelector("h2").click();}};
 const alb=document.getElementById("albsel");
 document.getElementById("scegli").onclick=()=>{{if(!alb.classList.contains("hide")){{alb.classList.add("hide");return;}}
-const oreSel=localStorage.getItem("oreSel")||"72";
-fetch("/elenco.json?ore="+oreSel).then(r=>r.json()).then(el=>{{const sc=new Set(SCELTE);alb.textContent="";
+const oreSel=localStorage.getItem("oreSel")||"72";window.ALB_CARICA=true;
+fetch("/elenco.json?ore="+oreSel).then(r=>r.json()).catch(e=>{{window.ALB_CARICA=false;avvisa("elenco non caricato: riprova");throw e;}}).then(el=>{{const sc=new Set(window.SC_LAV||SCELTE);alb.textContent="";
 const bar=document.createElement("div");bar.className="bar";const q=document.createElement("input");q.type="search";q.placeholder="filtra...";
 const sv=document.createElement("button");sv.textContent="salva selezione";const nn=document.createElement("button");nn.textContent="togli tutte";
 const pr=document.createElement("select");[["24","24 ore"],["72","72 ore"],["168","1 settimana"],["360","15 giorni"],["720","1 mese"]].forEach(([v,t])=>{{const o=document.createElement("option");o.value=v;o.textContent="attive nelle ultime "+t;pr.append(o);}});pr.value=oreSel;
-pr.onchange=()=>{{localStorage.setItem("oreSel",pr.value);alb.classList.add("hide");document.getElementById("scegli").click();}};
-bar.append(pr,q,sv,nn);alb.append(bar);const gr={{}};
+pr.onchange=()=>{{alb.querySelectorAll("label input").forEach(x=>x.checked?sc.add(x.value):sc.delete(x.value));window.SC_LAV=[...sc];localStorage.setItem("oreSel",pr.value);alb.classList.add("hide");document.getElementById("scegli").click();}};
+bar.append(pr,q,sv,nn);alb.append(bar);const gr=Object.create(null);
 el.sort((a,b)=>b.u-a.u).forEach(s=>{{(gr[s.g||"Non assegnate"]=gr[s.g||"Non assegnate"]||[]).push(s);}});
 Object.keys(gr).sort((a,b)=>a=="Non assegnate"?1:b=="Non assegnate"?-1:a.localeCompare(b)).forEach(g=>{{
 const d=document.createElement("details");const su=document.createElement("summary");const ga=document.createElement("input");ga.type="checkbox";
@@ -1062,11 +1150,11 @@ c.onchange=()=>{{ga.checked=cs.every(x=>x.checked);ga.indeterminate=!ga.checked&
 const st=()=>{{ga.checked=cs.every(x=>x.checked);ga.indeterminate=!ga.checked&&cs.some(x=>x.checked);}};st();if(cs.some(x=>x.checked))d.open=true;
 ga.onclick=e=>{{e.stopPropagation();cs.forEach(x=>x.checked=ga.checked);ga.indeterminate=false;}};alb.append(d);}});
 q.oninput=()=>{{const t=q.value.toLowerCase();alb.querySelectorAll("label").forEach(l=>l.style.display=l.textContent.toLowerCase().includes(t)?"":"none");alb.querySelectorAll("details").forEach(d=>d.open=!!t||d.open);}};
-nn.onclick=()=>alb.querySelectorAll("label input").forEach(x=>x.checked=false);
-sv.onclick=()=>{{const v=[...alb.querySelectorAll("label input:checked")].map(x=>x.value);
+nn.onclick=()=>{{sc.clear();alb.querySelectorAll("label input").forEach(x=>x.checked=false);}};
+sv.onclick=()=>{{alb.querySelectorAll("label input").forEach(x=>x.checked?sc.add(x.value):sc.delete(x.value));const v=[...sc];  // anche le spunte fatte con un periodo più ampio
 post("/personalizza",{{tipo:"scelte",valore:v}}).then(()=>location.reload());}};
-alb.classList.remove("hide");}});}};
-const ss=document.getElementById("solosel");ss.classList.toggle("on",CRIT=="scelta");
+alb.classList.remove("hide");window.ALB_CARICA=false;}}).catch(()=>{{window.ALB_CARICA=false;}});}};
+const ss=document.getElementById("solosel");ss.classList.toggle("on",CRIT=="scelta");if(!LOC)ss.style.display="none";
 ss.onclick=()=>{{let v;if(CRIT=="scelta"){{v=localStorage.getItem("critPrima")||"code";}}else{{localStorage.setItem("critPrima",CRIT);v="scelta";}}post("/personalizza",{{tipo:"criterio",valore:v}}).then(()=>location.reload());}};
 const crit=document.getElementById("crit");crit.value=CRIT;crit.onchange=()=>post("/personalizza",{{tipo:"criterio",valore:crit.value}}).then(()=>location.reload());
 const cp=document.getElementById("copie");if(cp){{chiusi.add("a:copie");cp.querySelector("h2").addEventListener("click",()=>{{if(cp.classList.contains("chiuso"))return;
@@ -1074,19 +1162,19 @@ fetch("/copie").then(r=>r.json()).then(j=>{{const l=document.getElementById("cop
 l.textContent="";const h=mk("div");h.append(mk("a","apri la cartella "+j.cartella,{{f:""}})," · ");const o=mk("a","fai una copia adesso");o.id="copia-ora";h.append(o);l.append(h);
 (j.copie||[]).forEach(c=>{{const d=mk("div",(c.tipo=="settimanali"?"settimanale ":"giornaliera ")+c.data+" · "+c.kb+" KB · ");d.append(mk("a","mostra nel Finder",{{f:String(c.nome),tipo:String(c.tipo)}}));l.append(d);}});
 if(!(j.copie||[]).length)l.append("nessuna copia ancora");
-l.querySelectorAll("a[data-f]").forEach(a=>a.onclick=e=>{{e.preventDefault();act("/copie/apri?f="+encodeURIComponent(a.dataset.f)+"&tipo="+a.dataset.tipo);}});
-document.getElementById("copia-ora").onclick=e=>{{e.preventDefault();act("/copie/ora").then(()=>{{cp.classList.add("chiuso");cp.querySelector("h2").click();}});}};}});}});}}
+l.querySelectorAll("a[data-f]").forEach(a=>a.onclick=e=>{{e.preventDefault();act("/copie/apri?f="+encodeURIComponent(a.dataset.f)+"&tipo="+a.dataset.tipo).then(r=>{{if(!r.ok)r.text().then(m=>avvisa(m||"non aperta"));}}).catch(()=>avvisa("il cruscotto non risponde"));}});
+document.getElementById("copia-ora").onclick=e=>{{e.preventDefault();act("/copie/ora").then(r=>r.ok?(cp.classList.add("chiuso"),cp.querySelector("h2").click()):r.text().then(m=>avvisa("Copia non fatta: "+(m||"errore "+r.status)))).catch(()=>avvisa("Copia non fatta: il cruscotto non risponde"));}};}});}});}}
 // aggiornamento automatico ogni minuto (filtri, tessere aperte e gruppi chiusi restano)
 let ultCerca=0;ce.addEventListener("input",()=>ultCerca=Date.now());
 // ricarica solo se i dati delle sessioni sono cambiati (confronto della parte con le tessere, senza orari della testata)
 const impronta=t=>{{const i=t.indexOf("<section"),j=t.indexOf('id="avviso"');return i<0||j<0?t:t.slice(i,j);}};
 let IMPR=null;if(LIVE)fetch(location.href).then(r=>r.text()).then(t=>IMPR=impronta(t)).catch(()=>{{}});
-if(LIVE)setInterval(()=>{{if(trasc||modifica||(document.activeElement===ce&&ce.value&&Date.now()-ultCerca<120000))return;
- fetch(location.href).then(r=>r.text()).then(t=>{{const n=impronta(t);if(IMPR!==null&&n!==IMPR)location.reload();else IMPR=n;}}).catch(()=>{{}});}},120000);
+if(LIVE)setInterval(()=>{{if(occupato()||(document.activeElement===ce&&ce.value&&Date.now()-ultCerca<120000))return;
+ fetch(location.href,{{headers:{{"X-Sfondo":"1"}}}}).then(r=>r.text()).then(t=>{{const n=impronta(t);if(IMPR!==null&&n!==IMPR){{if(!occupato())location.reload();}}else IMPR=n;}}).catch(()=>{{}});}},45000);
 if(document.documentElement.classList.contains("term")){{
  const T={{appr:"[APPROVA]",risp:"[RISPOSTA]",nvt:"[NUOVO]"}};document.querySelectorAll(".ta").forEach(x=>{{for(const k in T)if(x.classList.contains(k))x.textContent=T[k];}});
  const h1=document.querySelector("header h1");if(h1)h1.innerHTML='<span id="prompt">~/cruscotto $</span>cruscotto daily<i style="display:inline-block;width:.6em;height:1em;background:var(--acc);vertical-align:-2px;margin-left:6px"></i>';}}
-const ORE_P={min(float(ore), 720)};{RX_JS}{AG_JS}{SAGGI_JS if live and (pers or {}).get('_locale') else ''}</script><script>(function(){{if(!document.documentElement.classList.contains("t2"))return;
+const ORE_P={min(float(ore), 720)};{RX_JS}{AG_JS}{AVVISO_JS if MODELLI else ''}</script><script>(function(){{if(!document.documentElement.classList.contains("t2"))return;
 const nav=document.querySelector("nav"),hdr=document.querySelector("header"),$=i=>document.getElementById(i);if(!nav||!hdr)return;
 const bar=document.createElement("div");bar.id="t2bar";const sh=document.createElement("div");sh.id="t2sheet";
 const st=document.createElement("button");st.id="t2st";st.textContent="◐";st.title="stato: ora, periodo, aggiornamento, saggi";

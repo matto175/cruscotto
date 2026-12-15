@@ -6,9 +6,10 @@ Stati (manuale Codex Micro, learn.chatgpt.com, letto il 06/12/2026):
   lavora   = blu     (hook Claude Code: ~/claude-status-led/state.json = Y per uno dei suoi cliSessionId)
   inattiva = bianco
   errore   = rosso   (nessuna fonte affidabile oggi: non emesso)
-Ordine "prioritarie": attende, nonletta, lavora, inattiva; a parita' la piu' recente.
+Ordine "prioritarie": attende, nonletta, lavora, inattiva. Dentro ogni stato la piu' recente in alto; con "vecchie in alto"
+scelto nella pagina, chi attende va dalla piu' vecchia: come "In corso", cosi' il tasto 1 e' la prima tessera (14/12/2026).
 """
-import json, os, time
+import hashlib, json, os, time
 
 LED = os.path.expanduser("~/claude-status-led/state.json")
 PRIO = {"attende": 0, "nonletta": 1, "lavora": 2, "inattiva": 3}
@@ -36,21 +37,25 @@ def stato(righe, pers, fatti, tipo_attesa):
     lavora = _led()
     out = []
     for r in righe:
-        if r.get("archiviata"):
+        # millisecondi interi come nei pulsanti della pagina (data-u): un .5 non deve lasciare "da fare" ciò che è fatto
+        fatto = r["id"] in fatti and int(r["ult"]) <= _num(fatti[r["id"]])
+        if r.get("archiviata") and not (r.get("attesa") and not fatto):  # come la pagina: un'archiviata che aspetta resta in vista
             continue
-        fatto = r["id"] in fatti and r["ult"] <= _num(fatti[r["id"]])
         if r.get("attesa") and not fatto:
             s = "attende"
         elif any(c in lavora for c in r.get("cli") or []):
             s = "lavora"
-        elif r["ult"] > max(_num(vis.get(r["id"])), vda):
+        elif int(r["ult"]) > max(_num(vis.get(r["id"])), vda):
             s = "nonletta"
         else:
             s = "inattiva"
         out.append({"id": r["id"], "titolo": r.get("titolo", ""), "stato": s,
                     "tipo": tipo_attesa(r) if s == "attende" else "", "domanda": (r.get("azione") or "")[:300],
+                    "dh": hashlib.md5((r.get("azione") or "").encode()).hexdigest()[:12],  # impronta della domanda intera: il deck riconosce se cambia oltre il carattere 300
                     "ult": r["ult"], "madre": r.get("madre") or ""})
-    out.sort(key=lambda x: (PRIO[x["stato"]], -x["ult"]))
+    # chi attende: dalla piu' recente (14/12/2026, Matteo); dalla piu' vecchia solo se nella pagina e' scelto "vecchie in alto"
+    vecchie = (pers or {}).get("ordine_vista") == "u+"
+    out.sort(key=lambda x: (PRIO[x["stato"]], x["ult"] if (x["stato"] == "attende" and vecchie) else -x["ult"]))
     return out
 
 

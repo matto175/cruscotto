@@ -259,7 +259,7 @@ button{cursor:pointer}form{display:flex;flex-wrap:wrap;gap:8px;align-items:cente
 const H={"X-Cruscotto":"1"},$=i=>document.getElementById(i),m=$("msg");let S=null;
 function td(t,c){const x=document.createElement("td");x.textContent=t==null?"n.d.":t;if(c)x.className=c;return x}
 function tr(cells){const r=document.createElement("tr");cells.forEach(c=>r.append(c));return r}
-function vai(u){fetch(u,{headers:H}).then(r=>r.text().then(t=>{m.textContent=(r.ok?"":"errore: ")+t;carica()}))}
+function vai(u,dopo){fetch(u,{headers:H}).then(r=>r.text().then(t=>{m.textContent=(r.ok?"":"errore: ")+t;if(r.ok&&dopo)dopo();if(!r.ok&&dopo&&$("aut_b"))$("aut_b").disabled=false;if(r.ok||!dopo)carica()})).catch(()=>{m.textContent="errore: il cruscotto non risponde, nulla è stato cambiato"})}
 function opz(sel,vals){const v=sel.value;sel.textContent="";vals.forEach(([k,t])=>{const o=document.createElement("option");o.value=k;o.textContent=t;sel.append(o)});if(vals.some(x=>x[0]==v))sel.value=v}
 let SEL={p:null,tutto:false,s:new Set()};
 function reset(){$("aut_b").disabled=true;$("ant").textContent="";A=null}
@@ -269,7 +269,7 @@ let PR={};
 function lista(){return PR[$("sor").value]||null}
 function albero(){const so=$("sor").value,L=lista();$("pron").style.display="none";
  if(!L){$("albero").textContent="caricamento elenco di "+so+"...";if(!PR["_"+so]){PR["_"+so]=1;fetch("/anello/progetti?s="+encodeURIComponent(so)).then(r=>r.text().then(t=>{
-   if(r.ok){PR[so]=JSON.parse(t)}else{$("albero").textContent="errore: "+t;delete PR["_"+so];return}if($("sor").value==so)albero()}))}return}const q=$("cer").value.trim().toLowerCase(),box=$("albero"),aperti=new Set([...box.querySelectorAll("details[open]")].map(d=>d.dataset.p));box.textContent="";
+   if(r.ok){PR[so]=JSON.parse(t)}else{delete PR["_"+so];if($("sor").value==so)$("albero").textContent="errore: "+t;return}if($("sor").value==so)albero()})).catch(()=>{delete PR["_"+so];if($("sor").value==so)$("albero").textContent="elenco non caricato (connessione): cambia sorgente e torna qui per riprovare"})}return}const q=$("cer").value.trim().toLowerCase(),box=$("albero"),aperti=new Set([...box.querySelectorAll("details[open]")].map(d=>d.dataset.p));box.textContent="";
  L.forEach(P=>{const ok=!q||P.nome.toLowerCase().includes(q)||P.elenco.some(x=>x.titolo.toLowerCase().includes(q));if(!ok)return;
   const d=document.createElement("details");d.dataset.p=P.progetto;if(aperti.has(P.progetto)||SEL.p==P.progetto||(q&&P.elenco.some(x=>x.titolo.toLowerCase().includes(q))))d.open=true;
   const su=document.createElement("summary");su.textContent=P.nome+"  ";const c=document.createElement("span");c.className="c";
@@ -288,7 +288,7 @@ function carica(){fetch("/anello.json").then(r=>r.json()).then(s=>{S=s;$("agg").
   const r=tr([td(x.nome),td(x.acceso?"\\u25CF acceso":"\\u25CB spento",x.acceso?"on":"off"),td(x.titolare),td(x.consenso?"s\\u00EC":"no (D2)"),td(x.collegata?"installato":"da installare"),c]);if(!x.collegata)r.className="nc";b.append(r)});
  opz($("let"),s.macchine.map(x=>[x.nome,x.nome]));opz($("sor"),s.macchine.filter(x=>x.consenso).map(x=>[x.nome,x.nome+(x.collegata?"":" (da installare)")]));
  [...$("sor").options].forEach(o=>{const x=s.macchine.find(y=>y.nome==o.value);if(x&&!x.collegata){o.disabled=true;o.className="nc"}});
- if(!$("albero").childElementCount)progetti();
+ if(!window.AVVIATO){window.AVVIATO=true;progetti()}  // solo la prima volta: un filtro senza risultati non azzera le spunte
  const p=$("per");p.textContent="";s.permessi.forEach(x=>{const c=document.createElement("td");
   if(x.stato=="attivo"){const k=document.createElement("button");k.textContent="revoca";k.onclick=()=>{if(confirm("Revocare "+x.id+"?"))vai("/anello/revoca?id="+encodeURIComponent(x.id))};c.append(k)}
   p.append(tr([td(x.id,"n"),td(x.lettore),td(x.sorgente),td(x.progetto),td(x.sessioni?x.sessioni.length+" scelte":"tutte"),td(x.scade,"n"),td(x.stato),c]))});
@@ -308,7 +308,7 @@ $("ant_b").onclick=()=>{const so=$("sor").value,pr=SEL.p,le=$("let").value,gg=$(
   const u=document.createElement("ul");P.lavoro.forEach(x=>{const li=document.createElement("li");li.textContent=x.cartella+" ("+x.sessioni+")"+(x.estranea?" | estranea":"");if(x.estranea)li.className="est";u.append(li)});h.append(u);$("ant").append(h)}
 
  A={l:le,s:so,p:pr,g:$("gg").value,x:ss.join(",")};$("aut_b").disabled=false};
-$("aut_b").onclick=()=>{if(!A)return;  // si invia esattamente ciò che l'anteprima ha mostrato
- vai("/anello/autorizza?l="+encodeURIComponent(A.l)+"&s="+encodeURIComponent(A.s)+"&p="+encodeURIComponent(A.p)+"&g="+encodeURIComponent(A.g)+"&x="+encodeURIComponent(A.x));A=null;SEL={p:null,tutto:false,s:new Set()};albero();$("aut_b").disabled=true;$("ant").textContent=""};
+$("aut_b").onclick=()=>{if(!A)return;const A0=A;$("aut_b").disabled=true;  // si invia esattamente ciò che l'anteprima ha mostrato, una volta sola
+ vai("/anello/autorizza?l="+encodeURIComponent(A.l)+"&s="+encodeURIComponent(A.s)+"&p="+encodeURIComponent(A.p)+"&g="+encodeURIComponent(A.g)+"&x="+encodeURIComponent(A.x),()=>{if(A!==A0)return;A=null;SEL={p:null,tutto:false,s:new Set()};albero();$("aut_b").disabled=true;$("ant").textContent=""})};  // le spunte si azzerano solo ad autorizzazione riuscita
 carica();setInterval(carica,30000);
 </script></body></html>"""
